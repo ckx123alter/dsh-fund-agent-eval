@@ -1,0 +1,54 @@
+{
+  "name": "dsh-fund-agent-eval",
+  "version": "0.1.0",
+  "description": "基金问答 Agent 评测工作台，支持轨迹导入、六项指标评分和失败归因。",
+  "keywords": [
+    "dsh-plugin",
+    "基金问答",
+    "Agent",
+    "评测"
+  ],
+  "type": "module",
+  "main": "./host.js",
+  "exports": {
+    ".": "./host.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "host.js",
+    "client.js",
+    "launcher.js",
+    "locale",
+    "cordis.patch.yml",
+    "backend/*.py",
+    "backend/requirements.txt",
+    "frontend",
+    "wheels/*.whl"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-sidebar-browser"
+      ]
+    }
+  }
+}

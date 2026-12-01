@@ -1,0 +1,30 @@
+name: Update DSH plugin index
+on:
+  push:
+    paths-ignore:
+      - index.json
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dsh-index-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  index:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Generate repository index
+        run: node scripts/update-index.mjs
+      - name: Save index on default branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- index.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update DSH plugin index"
+            git push
+          fi

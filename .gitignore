@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.sqlite3*
+*.jsonl
+*.tgz
+data/
+node_modules/
+.venv/
+*.log
