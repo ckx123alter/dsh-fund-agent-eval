@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "title": {
+    "zh": "基金问答 Agent 评测",
+    "en": "Fund Agent Evaluation"
+  },
+  "plugins": [
+    {
+      "name": "dsh-fund-agent-eval",
+      "title": {
+        "zh": "基金问答 Agent 评测",
+        "en": "Fund Agent Evaluation"
+      },
+      "description": {
+        "zh": "基金问答 Agent 评测工作台，支持轨迹导入、六项指标评分和失败归因。",
+        "en": "Import fund QA traces, score six metrics, and review failure diagnoses on your computer."
+      },
+      "author": "ckx123alter",
+      "repository": {
+        "url": "https://github.com/ckx123alter/dsh-fund-agent-eval"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh-plugin",
+          "基金问答",
+          "Agent",
+          "评测"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796130286,
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ckx123alter/dsh-fund-agent-eval",
+            "commit": "ca6813980f6e919bb7af2c61f8641f9e87b84db5"
+          }
+        }
+      ]
+    }
+  ]
+}
