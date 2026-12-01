@@ -1,6 +1,7 @@
 """Start the bundled evaluator using DSH Desktop's Python and local wheels."""
 import hashlib
 import ctypes
+from contextlib import contextmanager
 import multiprocessing
 import os
 from pathlib import Path
@@ -42,12 +43,27 @@ def prepare_packages():
     sys.path[:0] = [str(BACKEND), str(dest)]
 
 
+@contextmanager
+def own_data_directory():
+    # Each DSH host has its own account bridge. A shared queue must have one host.
+    import msvcrt
+    data = Path(os.environ["FUND_EVAL_DATA"])
+    data.mkdir(parents=True, exist_ok=True)
+    with (data / "host.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except PermissionError as exc:
+            raise RuntimeError("另一个 DSH 实例正在使用此评测数据目录。请在原实例中打开工作台，或先关闭该实例。") from exc
+        yield
+
+
 def main():
     prepare_packages()
     import uvicorn
     from eval_app import app
 
-    with socket.socket() as sock:
+    with own_data_directory(), socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
 

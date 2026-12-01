@@ -19,6 +19,8 @@
 
 服务只监听本机回环地址，使用系统分配的端口。关闭面板后评测继续，停用插件或退出 DSH 会关闭服务。轨迹和结果位于 `%LOCALAPPDATA%\dsh-fund-agent-eval\data`。DSH 管理账户登录凭证，自定义 API Key 使用当前 Windows 用户的 DPAPI 加密后保存。评分或归因会将所需的问答及证据发送给选定的模型服务。
 
+同一数据目录同时由一个 DSH 实例处理评测队列。同一实例中的多个面板可以一起使用。若另一个实例已打开工作台，请回到原实例，或关闭原实例后再打开。
+
 ## 发布到 GitHub
 
 将本目录的内容作为仓库根目录上传，包括 `.github/workflows/plugin-index.yml` 和 `wheels/`。建议仓库名为 `dsh-fund-agent-eval`。首次推送到默认分支后，GitHub Actions 使用实际仓库名和提交 SHA 生成根目录的 `index.json` 并提交。等 **Update DSH plugin index** 成功后，即可把仓库地址交给导师作为索引源。

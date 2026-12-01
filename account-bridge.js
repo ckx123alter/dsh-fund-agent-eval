@@ -10,10 +10,15 @@ function accountError(code) {
   if (['ACCOUNT_QUOTA_EXCEEDED', 'ACCOUNT_QUOTA', 'QUOTA', 'HTTP_402'].includes(code))
     return [402, 'DSH 账户额度不足，请在 DSH 查看账户余额后重试。']
   if (['RATE_LIMIT', 'HTTP_429'].includes(code)) return [429, 'DSH 账户请求过于频繁，请稍后重试。']
+  if (code === 'TIMEOUT') return [504, 'DSH 账户模型响应超时，请稍后重试。']
+  if (code === 'CONTEXT_WINDOW_EXCEEDED') return [413, '本题评测证据超过当前 DSH 模型的上下文长度。']
+  if (code === 'CONTENT_REFUSED') return [400, 'DSH 模型拒绝处理本题评测内容。']
   if (['MODEL_UNSUPPORTED', 'CLIENT_UPGRADE_REQUIRED', 'UNKNOWN_MODEL'].includes(code))
     return [409, '当前 DSH 账户无法使用所需的 Flash 模型，请检查账户模型列表或更新 DSH。']
   if (code === 'NO_ADAPTER') return [409, '请在 DSH 启用 DeepSeek 账户模型服务。']
-  return [502, 'DSH 账户模型调用失败，请检查 DSH 连接后重试。']
+  if (['SERVER', 'TRANSPORT', 'STREAM_CLOSED', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE'].includes(code))
+    return [502, 'DSH 账户模型服务暂时不可用，请稍后重试。']
+  return [400, 'DSH 账户模型调用失败，请检查 DSH 模型设置后重试。']
 }
 
 export async function startAccountBridge(ctx) {

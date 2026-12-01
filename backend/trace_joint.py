@@ -11,10 +11,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
 import subprocess
 
 from bank_evidence import bank_evidence, parent_selection_queries, pick, selection_query_data
-from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, api_key, chat_endpoint, warn_baseline_versions
+from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, run_model, api_key, chat_endpoint, warn_baseline_versions
 from llm_client import accept_reply, judge_request, max_concurrency, request_json, retry_judgment, validate_steps
 from project_paths import FRONTEND_DIR, trace_input
 
@@ -690,11 +691,11 @@ def score_case(record, payload, endpoint, key):
 
 def load_baseline(data, ids, run_id):
     uri = (DATA / "runs.sqlite3").resolve().as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as con:
+    with closing(sqlite3.connect(uri, uri=True)) as con:
         con.row_factory = sqlite3.Row
         run = con.execute("""SELECT r.id FROM runs r JOIN batches b ON r.batch=b.id
                              WHERE r.id=? AND b.sha=? AND r.model=? AND r.state IN ('complete','diagnosis_failed')""",
-                          (run_id, hashlib.sha256(data).hexdigest(), model_id())).fetchone()
+                          (run_id, hashlib.sha256(data).hexdigest(), run_model())).fetchone()
         if run is None:
             raise ValueError("基线须为相同原始文件、相同模型的完整工作台评测")
         warn_baseline_versions(con, run_id)

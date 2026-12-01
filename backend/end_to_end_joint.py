@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
 
 from bank_evidence import decode_body, parent_selection_queries, pick, selection_query_data
-from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, api_key, chat_endpoint, warn_baseline_versions
+from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, run_model, api_key, chat_endpoint, warn_baseline_versions
 from llm_client import accept_reply, judge_request, max_concurrency, request_json, retry_judgment, validate_steps
 from project_paths import trace_input
 
@@ -486,11 +487,11 @@ def score_case(record, key, *, task=None, saved_correctness=None):
 def baseline_for(data_hash, run_id, ids):
     """只读同一原始文件的自动评分，基线只传给本地 CSV 写入函数。"""
     uri = (DATA / "runs.sqlite3").resolve().as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as con:
+    with closing(sqlite3.connect(uri, uri=True)) as con:
         con.row_factory = sqlite3.Row
         run = con.execute("""SELECT r.id FROM runs r JOIN batches b ON b.id=r.batch
                              WHERE r.id=? AND b.sha=? AND r.state IN ('complete','diagnosis_failed') AND r.model=?""",
-                          (run_id, data_hash, model_id())).fetchone()
+                          (run_id, data_hash, run_model())).fetchone()
         if not run:
             raise ValueError("基线须为相同 JSONL、相同模型的已完成自动评测批次")
         warn_baseline_versions(con, run_id)

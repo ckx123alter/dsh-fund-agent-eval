@@ -36,7 +36,7 @@ export function createLauncher() {
     if (instance) return instance.ready
     const { python, node } = desktopRuntime()
     const data = process.env.FUND_EVAL_DATA || join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'dsh-fund-agent-eval', 'data')
-    const child = spawn(python, ['-I', '-B', '-u', join(project, 'backend/bootstrap.py')], {
+    const child = spawn(python, ['-I', '-X', 'utf8', '-B', '-u', join(project, 'backend/bootstrap.py')], {
       cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...bridgeEnv, FUND_EVAL_DATA: data, FUND_EVAL_NODE: node, PYTHONUTF8: '1' },
     })

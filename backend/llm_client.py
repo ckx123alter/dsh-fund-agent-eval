@@ -75,7 +75,12 @@ def accept_reply():
 
 def retry_judgment(exc):
     """首次模型调用失败后决定是否补评。网络错误稍作退避，格式错误可立即重试。"""
-    if isinstance(exc, HTTPError):
+    if isinstance(exc, AccountError):
+        if exc.code == 422:  # An incomplete model reply can be judged again.
+            return True
+        if not exc.transient:
+            return False
+    elif isinstance(exc, HTTPError):
         if exc.code not in (408, 429) and not 500 <= exc.code < 600:
             return False
     elif not isinstance(exc, (OSError, HTTPException)):
@@ -157,7 +162,10 @@ def shared_request_slot():
 
 
 class AccountError(RuntimeError):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+        self.transient = code in (408, 429, 500, 502, 503, 504)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -181,9 +189,9 @@ def account_call(path, data=None, timeout=12):
             detail = json.load(exc).get("detail")
         except (ValueError, OSError):
             detail = None
-        raise AccountError(detail or "DSH 账户模型服务未就绪。") from exc
+        raise AccountError(detail or "DSH 账户模型服务未就绪。", exc.code) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise AccountError("连接 DSH 账户模型服务失败，请重新打开插件后重试。") from exc
+        raise AccountError("连接 DSH 账户模型服务失败，请重新打开插件后重试。", 503) from exc
 
 
 def judge_request(endpoint, data, key):
@@ -237,6 +245,9 @@ def request_judgment(payload, key, model, rubric):
             if choice.get("finish_reason") != "stop":
                 raise ValueError("模型未完整返回判定")
             return choice["message"]["content"]
+        except AccountError as exc:
+            if not exc.transient or attempt == 2:
+                raise
         except HTTPError as exc:
             if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
                 raise

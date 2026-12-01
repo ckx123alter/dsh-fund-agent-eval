@@ -4,7 +4,7 @@ import { startAccountBridge } from '../account-bridge.js'
 
 test('the account bridge uses only the signed-in account and stops on quota errors', async t => {
   let signedIn = false
-  let quota = false
+  let failureCode
   let calls = 0
   const llm = {
     listProviders: () => [{ id: 'deepseek-account' }, { id: 'deepseek-official' }],
@@ -18,8 +18,8 @@ test('the account bridge uses only the signed-in account and stops on quota erro
       assert.equal(model, 'deepseek-v4.1-flash')
       assert.equal(system, 'rubric')
       assert.equal(messages[0].content[0].text, 'evidence')
-      if (quota) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'ACCOUNT_QUOTA' } } }
+      if (failureCode) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: failureCode } } }
         return
       }
       yield { type: 'reasoning-delta', text: 'private reasoning' }
@@ -43,9 +43,14 @@ test('the account bridge uses only the signed-in account and stops on quota erro
   const judge = () => fetch(base + '/judge', { method: 'POST', headers, body })
   const reply = await (await judge()).json()
   assert.equal(reply.choices[0].message.content, '{"score":1}')
-  quota = true
+  failureCode = 'ACCOUNT_QUOTA'
   const rejected = await judge()
   assert.equal(rejected.status, 402)
   assert.match((await rejected.json()).detail, /额度不足/)
   assert.equal(calls, 2)
+  for (const [code, status] of [['RATE_LIMIT', 429], ['TIMEOUT', 504], ['SERVER', 502],
+    ['CONTEXT_WINDOW_EXCEEDED', 413], ['CONTENT_REFUSED', 400], ['ACCOUNT_TOKEN_INVALID', 401]]) {
+    failureCode = code
+    assert.equal((await judge()).status, status, code)
+  }
 })

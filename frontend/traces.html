@@ -446,7 +446,16 @@ const RawView = {
       try {
         await navigator.clipboard.writeText(props.text);
         copyStatus.value = '已复制';
-      } catch { copyStatus.value = '复制失败，请选中文本复制'; }
+      } catch {
+        const selection = window.getSelection();
+        if (!selection || !code.value) { copyStatus.value = '请选中文本复制'; return; }
+        code.value.focus({preventScroll:true});
+        const range = document.createRange();
+        range.selectNodeContents(code.value);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copyStatus.value = '原文已选中，请按 Ctrl+C 复制';
+      }
     }
     Vue.watch(() => [props.text,props.focusPath],async () => {
       copyStatus.value = '';

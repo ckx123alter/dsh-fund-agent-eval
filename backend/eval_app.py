@@ -66,6 +66,12 @@ async def supervise_worker(app, ctx, stop):
 @asynccontextmanager
 async def lifespan(app):
     initialize()
+    # bootstrap holds the data-directory lock, so manual requests from the old host have ended.
+    with db() as con:
+        con.execute("""UPDATE diagnoses SET state='error',error='上次归因随工作台退出，请重试。',claim=NULL,started=NULL
+                       WHERE state='running' AND claim NOT LIKE 'batch:%'""")
+        con.execute("""UPDATE runs SET state='diagnosis_failed' WHERE state='complete' AND EXISTS
+                       (SELECT 1 FROM diagnoses WHERE run=runs.id AND state='error')""")
     app.state.worker_error = None
     ctx = multiprocessing.get_context("spawn")
     monitor = asyncio.create_task(supervise_worker(app,ctx,WorkerStop(ctx)))
@@ -314,6 +320,7 @@ def remove_run(batch:str,run:str):
         info = first(con,"SELECT state FROM runs WHERE batch=? AND id=?",(batch,run))
         if info["state"] in ("queued","running"):
             raise HTTPException(409,"本次评测正在进行，请在结束后删除。")
+        con.execute("DELETE FROM judge_responses WHERE run=?",(run,))
         con.execute("DELETE FROM diagnoses WHERE run=?",(run,))
         con.execute("DELETE FROM scores WHERE run=?",(run,))
         con.execute("UPDATE runs SET retry_of=NULL WHERE retry_of=?",(run,))

@@ -170,6 +170,13 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
   <div><button type="submit" class="batch-primary">保存</button> <button id="cancelSettings" type="button">取消</button></div>
 </form></dialog>
 <dialog id="retryProgress" aria-label="重试失败项"></dialog>
+<dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteMessage">
+  <form method="dialog">
+    <h2 id="deleteTitle">确认删除</h2><p id="deleteMessage"></p>
+    <button type="submit" value="cancel">取消</button>
+    <button type="submit" id="deleteConfirm" value="confirm" class="batch-primary card-delete">删除</button>
+  </form>
+</dialog>
 <dialog id="detail"><div class="line"><h2 id="detailTitle"></h2><button id="close" type="button" aria-label="关闭">×</button></div><p id="reason"></p><div class="links" id="steps"></div><p id="sourceRun" class="sub" hidden></p></dialog>
 <script>
 'use strict';
@@ -283,8 +290,18 @@ async function index(){
   });
   applySort();
 }
+function confirmDeletion(message,label='删除'){
+  const dialog=$('deleteDialog');
+  $('deleteMessage').textContent=message;
+  $('deleteConfirm').textContent=label;
+  dialog.returnValue='cancel';
+  const answer=new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='confirm'),{once:true}));
+  dialog.showModal();
+  dialog.querySelector('[value="cancel"]').focus();
+  return answer;
+}
 async function deleteBatch(batch,btn){
-  if(!window.confirm('确定删除批次「'+batch.name+'」？该批次的轨迹副本和评测结果将一并删除，无法恢复。'))return;
+  if(!await confirmDeletion('确定删除批次「'+batch.name+'」？该批次的轨迹副本和评测结果将一并删除，无法恢复。'))return;
   btn.disabled=true;alertText('');
   try{
     const result=await api('/api/batches/'+batch.id+'/delete',{method:'POST'});
@@ -299,11 +316,12 @@ async function importFile(){
   catch(e){alertText(e.message)}finally{btn.textContent='＋ 导入 JSONL';btn.disabled=false;$('clearButton').disabled=!batchIds.length;$('file').value=''}
 }
 async function clearList(){
-  if(!batchIds.length||!window.confirm('确定清空全部 '+batchIds.length+' 个批次？系统中的轨迹副本和评测结果将一并删除，无法恢复。'))return;
+  const selected=batchIds.slice();
+  if(!selected.length||!await confirmDeletion('确定清空全部 '+selected.length+' 个批次？系统中的轨迹副本和评测结果将一并删除，无法恢复。','清空'))return;
   const btn=$('clearButton');
   btn.disabled=true;$('importButton').disabled=true;btn.textContent='正在清空…';alertText('');
   try{
-    const result=await api('/api/batches/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batchIds)});
+    const result=await api('/api/batches/clear',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selected)});
     await index();
     if(result.pending_files)alertText('批次已清空，仍被占用的轨迹副本将在服务下次启动时清理。');
   }catch(e){alertText(e.message)}
@@ -637,7 +655,7 @@ function runSelector(runs,current){
   const remove=button('删除本次评测结果',async()=>{
     const option=select.selectedOptions[0];
     if(!option||option.value!==route[2])return;
-    if(!window.confirm('确定删除「'+option.textContent+'」的本次评测结果？本次评分和失败归因将一并删除，无法恢复。'))return;
+    if(!await confirmDeletion('确定删除「'+option.textContent+'」的本次评测结果？本次评分和失败归因将一并删除，无法恢复。'))return;
     const content=$('content');
     content.inert=true;
     try{
