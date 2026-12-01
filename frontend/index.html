@@ -339,7 +339,12 @@ function diagnosisCell(tr,row,info){
       btn.disabled=true;
       try{
         const needsDiagnosis=row.diagnosis?.state!=='done';
-        if(needsDiagnosis)row.diagnosis=await api('/api/runs/'+info.id+'/cases/'+row.id+'/diagnosis',{method:'POST'});
+        if(needsDiagnosis){
+          const retrying=row.diagnosis?.state==='error';
+          if(retrying)lockResults();
+          try{row.diagnosis=await api('/api/runs/'+info.id+'/cases/'+row.id+'/diagnosis',{method:'POST'})}
+          finally{if(retrying)unlockResults()}
+        }
         const result=row.diagnosis;
         if(needsDiagnosis)refreshAttribution(info).catch(err=>alertText(err.message));
         if(result.state!=='done'){alertText(result.error||(result.state==='running'?'归因正在生成':'请先补齐评分'));return}
@@ -378,11 +383,14 @@ function loadingIndicator(){
   status.setAttribute('role','status');ring.setAttribute('aria-hidden','true');
   return add(status,ring,el('span','评测中'));
 }
-function lockResults(){
+function lockResults(message='评测中'){
   const dialog=$('retryProgress');
-  if(dialog.open)return;
-  dialog.replaceChildren(loadingIndicator());
-  dialog.showModal();
+  if(!dialog.open){
+    dialog.replaceChildren(loadingIndicator());
+    dialog.showModal();
+  }
+  const label=dialog.querySelector('[role="status"]').lastElementChild;
+  if(label.textContent!==message)label.textContent=message;
 }
 function unlockResults(){
   const dialog=$('retryProgress');
@@ -390,6 +398,23 @@ function unlockResults(){
   dialog.replaceChildren();
 }
 $('retryProgress').oncancel=e=>e.preventDefault();
+async function retryRun(btn,info,endpoint){
+  btn.disabled=true;
+  lockResults();
+  try{
+    const result=await api('/api/runs/'+info.id+'/'+endpoint,{method:'POST'});
+    if(result.id===info.id){
+      history.replaceState({...history.state,retrying:info.id},'');
+    }else{
+      history.pushState({retrying:result.id},'','/batches/'+info.batch+'/runs/'+result.id);
+      route[2]=result.id;
+      $('actions').querySelector('a').href='/batches/'+info.batch+'/traces?run='+result.id;
+    }
+    await renderRun();
+  }catch(err){
+    unlockResults();btn.disabled=false;alertText(err.message);
+  }
+}
 const formatPercent=new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:2});
 const stageColors=new Map([
   ['工具调用','#477daf'],['意图理解','#8775aa'],['任务规划','#ca7454'],
@@ -514,26 +539,13 @@ function summaryPanel(summary,info){
     const prefix=info.state==='diagnosis_failed'?'六项评分已完成。':'';
     notice.append(el('p',prefix+'归因失败 '+summary.diagnosis_errors+' 题。','sub'));
     if(!['queued','running'].includes(info.state)&&(info.state!=='failed'||info.diagnosis_only)){
-      notice.append(button('仅重试失败归因',async e=>{
-        const btn=e.currentTarget;btn.disabled=true;
-        try{
-          await api('/api/runs/'+info.id+'/retry-diagnoses',{method:'POST'});
-          await renderRun();
-        }catch(err){btn.disabled=false;alertText(err.message)}
-      },'batch-primary'));
+      notice.append(button('仅重试失败归因',e=>retryRun(e.currentTarget,info,'retry-diagnoses'),'batch-primary'));
     }
   }
   if(info.state==='partial'||(info.state==='failed'&&!info.diagnosis_only)||(['complete','diagnosis_failed'].includes(info.state)&&uncertain)){
     if(summary.requires_new_run)notice.append(el('p','将按当前版本新建轮次，重新评测全部 '+info.n+' 题的六项指标。','sub'));
-    notice.append(button(summary.requires_new_run?'按当前版本重新评测':'重试失败项',async e=>{
-    const retry=e.currentTarget;retry.disabled=true;lockResults();
-    try{
-      const result=await api('/api/runs/'+info.id+'/retry-failed',{method:'POST'});
-      if(result.id!==info.id){location.assign('/batches/'+info.batch+'/runs/'+result.id);return}
-      history.replaceState({...history.state,retrying:info.id},'');
-      await renderRun();
-    }catch(err){unlockResults();alertText(err.message);retry.disabled=false}
-    },'batch-primary'));
+    notice.append(button(summary.requires_new_run?'按当前版本重新评测':'重试失败项',
+      e=>retryRun(e.currentTarget,info,'retry-failed'),'batch-primary'));
   }
   if(notice.childElementCount)p.append(notice);
   const t=table(['类别','指标名称','结果','通过数 / 累计值','统计题数','统计口径']);
@@ -692,7 +704,7 @@ async function renderRun(){
     const info=await api('/api/runs/'+route[2]);if(info.batch!==route[1])throw Error('评测记录不属于该批次');
     if(['queued','running'].includes(info.state)){
       if(history.state?.retrying===info.id)lockResults();
-      if(!$('content').querySelector('.run-loading')){
+      else if(!$('content').querySelector('.run-loading')){
         $('content').replaceChildren(loadingIndicator());
       }
       timer=setTimeout(renderRun,1000);
@@ -702,7 +714,14 @@ async function renderRun(){
       if(history.state?.retrying===info.id)history.replaceState({...history.state,retrying:null},'');
     }
     alertText('');
-  }catch(e){unlockResults();alertText(e.message);timer=setTimeout(renderRun,4000)}
+  }catch(e){
+    if(history.state?.retrying===route[2]){
+      lockResults('读取评测进度失败，正在重连…');
+      const dialog=$('retryProgress');
+      if(!dialog.querySelector('a'))dialog.append(link('返回批次列表','/batches'));
+    }
+    alertText(e.message);timer=setTimeout(renderRun,4000);
+  }
 }
 $('close').onclick=()=>$('detail').close();$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').close()};
 async function init(){
