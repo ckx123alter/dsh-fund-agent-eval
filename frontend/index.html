@@ -50,7 +50,7 @@ th[aria-sort="ascending"] .sort-arrows::after,th[aria-sort="descending"] .sort-a
 .diagnosis-stage{background:transparent;border:0;padding:4px 0;color:#963e35;font:inherit;font-weight:600;white-space:normal;text-underline-offset:3px}
 .diagnosis-stage:hover,.diagnosis-stage:focus-visible{color:#782f29;text-decoration:underline}
 .batch-secondary{color:var(--teal);background:white;border:1px solid var(--line)}
-#settingsButton{display:inline-grid;place-items:center;width:36px;height:36px;padding:0}
+#settingsButton{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;border:0;background:transparent}
 .summary-notice{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:6px 0}
 .summary-notice .sub{margin:0;overflow-wrap:anywhere}
 .summary-notice button{grid-column:2}
@@ -144,7 +144,7 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
   <div id="batchHeading" class="line" hidden>
     <h1>轨迹批次</h1>
     <div class="batch-controls">
-      <button id="settingsButton" type="button" class="batch-secondary" aria-label="模型设置" title="模型设置" aria-haspopup="dialog" aria-controls="settingsDialog">
+      <button id="settingsButton" type="button" aria-label="模型设置" title="模型设置" aria-haspopup="dialog" aria-controls="settingsDialog">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M10.1 3h3.8l.6 2.5 1.7 1 2.5-.7 1.9 3.3-1.8 1.9v2l1.8 1.9-1.9 3.3-2.5-.7-1.7 1-.6 2.5h-3.8l-.6-2.5-1.7-1-2.5.7-1.9-3.3 1.8-1.9v-2L3.4 9.1l1.9-3.3 2.5.7 1.7-1Z"/>
           <circle cx="12" cy="12" r="3.2"/>
