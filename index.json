@@ -29,15 +29,15 @@
       },
       "versions": [
         {
-          "version": "0.1.0",
-          "publishTimestamp": 1796130286,
+          "version": "1.0.0",
+          "publishTimestamp": 1796132459,
           "engines": {
             "dsh": ">=0.2.2-rc.5 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/ckx123alter/dsh-fund-agent-eval",
-            "commit": "ca6813980f6e919bb7af2c61f8641f9e87b84db5"
+            "commit": "c48a20d19c2d9c79e6ec01f496350e99a638bf42"
           }
         }
       ]
