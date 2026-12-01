@@ -7,11 +7,10 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from urllib.request import Request
 
 from bank_evidence import decode_body, parent_selection_queries, pick, selection_query_data
-from eval_store import DATA, METRICS, MODEL, api_key, chat_endpoint, warn_baseline_versions
-from llm_client import accept_reply, max_concurrency, request_json, retry_judgment, validate_steps
+from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, api_key, chat_endpoint, warn_baseline_versions
+from llm_client import accept_reply, judge_request, max_concurrency, request_json, retry_judgment, validate_steps
 from project_paths import trace_input
 
 
@@ -416,12 +415,11 @@ def judge_once(case, key, *, endpoint, reliability_only=False):
     # 补评已有正确性结论的题时，仅发送可靠性所需的用户可见内容。
     evidence = {"question": case["question"], "answer": case["answer"]} if reliability_only else case
     payload = {
-        "model": MODEL, "temperature": 0, "stream": False, "response_format": {"type": "json_object"},
+        "model": model_id(), "temperature": 0, "stream": False, "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": RELIABILITY_RUBRIC if reliability_only else PROMPT},
                      {"role": "user", "content": dump(evidence)}],
     }
-    request = Request(endpoint, data=dump(payload).encode("utf-8"),
-                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    request = judge_request(endpoint, dump(payload).encode("utf-8"), key)
     body = request_json(request, timeout=180)
     choice = body["choices"][0]
     if choice.get("finish_reason") != "stop":
@@ -445,13 +443,11 @@ def score_case(record, key, *, task=None, saved_correctness=None):
     """命令行与工作台共用同一漏斗。补评时可传入已经保存的上游结果。"""
     if task is None:
         task = score_task(record)
-    result = {"id": record["id"], "model": MODEL, "llm_requests": 0, "task_completion": task}
+    result = {"id": record["id"], "model": model_id(), "llm_requests": 0, "task_completion": task}
     correct = saved_correctness if saved_correctness is not None else gated_result("任务完成率", task)
     reliable = gated_result("答案正确性", correct) if correct is not None else None
     if reliable is None:
         try:
-            if not key:
-                raise ValueError("请在批次页的「模型设置」中配置 API Key 后重试")
             endpoint = chat_endpoint()
             if saved_correctness is None:
                 _, case = make_correctness_case(record, completion_result=task)
@@ -494,7 +490,7 @@ def baseline_for(data_hash, run_id, ids):
         con.row_factory = sqlite3.Row
         run = con.execute("""SELECT r.id FROM runs r JOIN batches b ON b.id=r.batch
                              WHERE r.id=? AND b.sha=? AND r.state IN ('complete','diagnosis_failed') AND r.model=?""",
-                          (run_id, data_hash, MODEL)).fetchone()
+                          (run_id, data_hash, model_id())).fetchone()
         if not run:
             raise ValueError("基线须为相同 JSONL、相同模型的已完成自动评测批次")
         warn_baseline_versions(con, run_id)
@@ -551,9 +547,8 @@ def main():
             parser.error("对照 CSV 路径已存在或与 JSONL 路径相同")
         baseline = baseline_for(hashlib.sha256(data).hexdigest(), args.compare_run, ids)
     key = api_key()
-    if not key:
+    if chat_endpoint() != ACCOUNT_ENDPOINT and not key:
         parser.error("缺少项目模型密钥")
-    chat_endpoint()
     workers = max_concurrency()
     completed = []
     with args.output.open("x", encoding="utf-8") as stream, ThreadPoolExecutor(max_workers=workers) as pool:

@@ -9,11 +9,11 @@ from contextvars import ContextVar
 from http.client import HTTPException
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 import psutil
 
-from eval_store import DATA, chat_endpoint, config_value, db
+from eval_store import ACCOUNT_ENDPOINT, DATA, chat_endpoint, config_value, db
 
 
 _session = ContextVar("judge_session", default=None)
@@ -156,14 +156,57 @@ def shared_request_slot():
                 con.execute("DELETE FROM requests WHERE id=?",(ticket,))
 
 
+class AccountError(RuntimeError):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def account_call(path, data=None, timeout=12):
+    base = os.getenv("FUND_EVAL_BRIDGE_URL", "")
+    token = os.getenv("FUND_EVAL_BRIDGE_TOKEN", "")
+    prefix = "http://127.0.0.1:"
+    if not base.startswith(prefix) or not base.removeprefix(prefix).isdigit() or not token:
+        raise AccountError("请在 DSH 桌面端打开插件，以使用 DSH 账户。")
+    request = Request(base + path, data=data, headers={"Authorization": "Bearer " + token,
+                                                       "Content-Type": "application/json"})
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        try:
+            detail = json.load(exc).get("detail")
+        except (ValueError, OSError):
+            detail = None
+        raise AccountError(detail or "DSH 账户模型服务未就绪。") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise AccountError("连接 DSH 账户模型服务失败，请重新打开插件后重试。") from exc
+
+
+def judge_request(endpoint, data, key):
+    headers = {"Content-Type": "application/json"}
+    if endpoint != ACCOUNT_ENDPOINT:
+        if not key:
+            raise ValueError("请在批次页的「模型设置」中配置自定义 API Key。")
+        headers["Authorization"] = "Bearer " + key
+    return Request(endpoint, data=data, headers=headers)
+
+
 def request_json(request, *, timeout):
     session = _session.get()
     if session:
         cached = session.lookup(request)
         if cached is not None:
             return cached
-    with shared_request_slot(), urlopen(request, timeout=timeout) as response:
-        body = json.load(response)
+    with shared_request_slot():
+        if request.full_url == ACCOUNT_ENDPOINT:
+            body = account_call("/judge", request.data, timeout)
+        else:
+            with urlopen(request, timeout=timeout) as response:
+                body = json.load(response)
     if session and isinstance(body,dict) and body.get("choices"):
         choice = body["choices"][0]
         session.reply = {"choices":[{"finish_reason":choice.get("finish_reason"),
@@ -186,8 +229,7 @@ def request_judgment(payload, key, model, rubric):
     body = {"model": model, "temperature": 0, "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": rubric},
                          {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}
-    req = Request(chat_endpoint(), data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={
-        "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    req = judge_request(chat_endpoint(), json.dumps(body, ensure_ascii=False).encode("utf-8"), key)
     for attempt in range(3):
         try:
             answer = request_json(req, timeout=120)

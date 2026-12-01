@@ -4,7 +4,7 @@ import time
 import uuid
 
 from bank_evidence import bank_evidence, pick
-from eval_store import METRICS, MODEL, db
+from eval_store import METRICS, api_key, model_id, run_model, db
 from end_to_end_joint import generated_answer
 from llm_client import accept_reply, judgment_session, request_judgment, validator_version
 from trace_joint import condition_history
@@ -203,12 +203,10 @@ def diagnose(raw, scores, key):
     payload = inputs_for(raw, scores)
     if not payload["failed_metrics"]:
         return []
-    if not key:
-        raise ValueError("归因需要配置项目模型密钥")
     evidence, guide = compact_evidence(payload)
     prompt = prompt_for(payload) + guide
     for attempt in range(2):
-        reply = request_judgment(evidence, key, MODEL, prompt)
+        reply = request_judgment(evidence, key, model_id(), prompt)
         try:
             issues = assemble(json.loads(reply), payload["failed_metrics"])
             accept_reply()
@@ -238,7 +236,12 @@ def diagnose_stored(run, q, raw, key, *, batch_worker=False):
         if previous and (previous["state"] == "done" or
                          previous["state"] == "running" and time.time() - previous["started"] < 1800):
             return {"state": previous["state"], "issues": json.loads(previous["issues"]), "source_run":previous["source_run"]}
-        incremental = con.execute("SELECT incremental FROM runs WHERE id=?", (run,)).fetchone()[0]
+        info = con.execute("SELECT incremental,model FROM runs WHERE id=?", (run,)).fetchone()
+        if info["model"] != run_model():
+            return {"state":"error","issues":[],"error":"模型来源已切换，请在当前模式下开始新一轮评测。"}
+        if key is None:
+            key = api_key()
+        incremental = info["incremental"]
         con.execute("INSERT OR REPLACE INTO diagnoses(run,q,state,issues,error,claim,started) VALUES(?,?,?,?,?,?,?)",
                     (run, q, "running", "[]", "", claim, time.time()))
     source = None

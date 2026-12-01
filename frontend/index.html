@@ -135,7 +135,8 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
 .pass-scale span { background: var(--signal); }
 #settingsForm { display:grid; gap:14px; max-width:420px; }
 #settingsForm label { display:grid; gap:5px; }
-#settingsForm input { width:100%; box-sizing:border-box; padding:8px; font:inherit; }
+#settingsForm input, #settingsForm select { width:100%; box-sizing:border-box; padding:8px; font:inherit; }
+#customFields:not([hidden]) { display:grid; gap:12px; }
 </style></head>
 <body><header><div><strong><a href="/batches">基金问答Agent评测</a></strong><nav id="actions"></nav></div></header>
 <main><p id="alert" role="alert" hidden></p>
@@ -152,10 +153,13 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
 <input id="file" type="file" accept=".jsonl,.ndjson" hidden>
 <dialog id="settingsDialog" aria-labelledby="settingsTitle"><form id="settingsForm">
   <h2 id="settingsTitle">模型设置</h2>
+  <label>评分与归因使用<select id="modelMode"><option value="dsh">DSH 账户（默认）</option><option value="custom">自定义 API</option></select></label>
   <p id="modelInfo" class="sub"></p>
+  <div id="customFields" hidden>
   <label>模型服务基础地址<input id="serviceUrl" type="url" placeholder="https://…/v1" required maxlength="2048"></label>
   <label>API Key<input id="serviceKey" type="password" autocomplete="new-password" maxlength="4096"></label>
   <p class="sub">评分和归因会将所需问答及轨迹证据发送至此地址。密钥保存在本机。</p>
+  </div>
   <p id="settingsError" role="alert" hidden></p>
   <div><button type="submit" class="batch-primary">保存</button> <button id="cancelSettings" type="button">取消</button></div>
 </form></dialog>
@@ -164,12 +168,23 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
+let customModelName='';
+function showModelMode(){
+  const custom=$('modelMode').value==='custom';
+  $('customFields').hidden=!custom;
+  $('serviceUrl').disabled=$('serviceKey').disabled=!custom;
+  $('modelInfo').textContent=custom?'评分模型 '+customModelName:'评分和归因使用当前登录的 DeepSeek 账户及其可用额度，所需问答与证据将通过 DSH 发送至账户模型。';
+  $('settingsError').hidden=true;
+}
+$('modelMode').onchange=showModelMode;
 $('settingsButton').onclick=async()=>{
   try {
     const settings=await api('/api/settings');
     $('serviceUrl').value=settings.base_url;
     $('serviceKey').placeholder=settings.configured?'已保存，留空沿用':'输入此服务的密钥';
-    $('modelInfo').textContent='评分模型 '+settings.model;
+    customModelName=settings.custom_model;
+    $('modelMode').value=settings.mode;
+    showModelMode();
     $('settingsError').hidden=true;
     $('settingsDialog').showModal();
   } catch(error){alertText(error.message)}
@@ -180,7 +195,7 @@ $('settingsForm').onsubmit=async(event)=>{
   event.preventDefault();
   try {
     await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Fund-Eval-Settings':'1'},
-      body:JSON.stringify({base_url:$('serviceUrl').value,key:$('serviceKey').value})});
+      body:JSON.stringify($('modelMode').value==='dsh'?{mode:'dsh'}:{mode:'custom',base_url:$('serviceUrl').value,key:$('serviceKey').value})});
     $('settingsDialog').close();
     alertText('模型设置已保存。');
   } catch(error){$('settingsError').textContent=error.message;$('settingsError').hidden=false}

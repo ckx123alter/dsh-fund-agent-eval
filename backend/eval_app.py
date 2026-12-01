@@ -18,7 +18,8 @@ from project_paths import FRONTEND_DIR
 from eval_store import MAX_FILE_BYTES, ImportLimitError, METRICS, MODEL, api_key, chat_endpoint, clear_batches, db, delete_batch, import_batch, initialize, now, raw_case, run_summary, score_versions, version
 from eval_worker import SCORER_VERSION, WorkerStop, work
 from failure_diagnosis import diagnose_stored
-from eval_store import validate_base
+from eval_store import model_route, run_model, validate_base
+from llm_client import AccountError, account_call
 from local_settings import transform
 from pydantic import BaseModel, Field
 
@@ -106,7 +107,8 @@ def health():
 
 
 class Settings(BaseModel):
-    base_url: str = Field(max_length=2048)
+    mode: Literal["dsh","custom"] = "custom"  # v0.1 clients only posted base_url and key.
+    base_url: str = Field(default="", max_length=2048)
     key: str = Field(default="", max_length=4096)
 
 
@@ -114,29 +116,34 @@ class Settings(BaseModel):
 def settings():
     with db() as con:
         row = con.execute("SELECT base_url FROM model_settings WHERE id=1").fetchone()
-    return {"configured": row is not None, "base_url": row[0] if row else "", "model": MODEL}
+    route = model_route()
+    return {"mode": route["mode"], "configured": row is not None, "base_url": row[0] if row else "",
+            "account_model": route["account_model"], "custom_model": MODEL}
 
 
 @app.post("/api/settings")
 def save_settings(values: Settings, request: Request):
     if request.headers.get("x-fund-eval-settings") != "1":
         raise HTTPException(403, "请从评测工作台修改配置。")
-    try:
-        base = validate_base(values.base_url)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
         if con.execute("SELECT 1 FROM runs WHERE state IN ('queued','running')").fetchone() or con.execute(
                 "SELECT 1 FROM diagnoses WHERE state='running'").fetchone():
             raise HTTPException(409, "评测或归因进行中，请完成后修改模型设置。")
+        con.execute("UPDATE model_route SET mode=? WHERE id=1", (values.mode,))
+        if values.mode == "dsh":
+            return {"mode": "dsh"}
+        try:
+            base = validate_base(values.base_url)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         row = con.execute("SELECT base_url,secret FROM model_settings WHERE id=1").fetchone()
         key = values.key.strip()
         if not key and (row is None or base != row["base_url"]):
             raise HTTPException(422, "首次配置或更换服务地址时，请填写对应的 API Key。")
         secret = transform(key.encode(), True) if key else row["secret"]
         con.execute("INSERT OR REPLACE INTO model_settings VALUES(1,?,?)", (base, secret))
-    return {"configured": True}
+    return {"mode": "custom", "configured": True}
 
 
 @app.get("/batches/{batch}/traces")
@@ -240,20 +247,38 @@ def read_case(batch:str,q:int):
         return raw_case(first(con,"SELECT * FROM cases WHERE batch=? AND id=?",(batch,q)))
 
 
-def enqueue_run(con, batch, request_id, retry_of=None, incremental=False):
-    require_worker()
-    if SCORER_VERSION != version():
-        raise HTTPException(409,"评测代码已更新，请重启工作台。")
+def prepare_run_model(con):
+    route = con.execute("SELECT mode,account_model FROM model_route WHERE id=1").fetchone()
+    if route["mode"] == "dsh":
+        try:
+            available = account_call("/models")["models"]
+        except AccountError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        selected = route["account_model"]
+        if selected not in available:
+            if con.execute("SELECT 1 FROM runs WHERE state IN ('queued','running')").fetchone():
+                raise HTTPException(409, "当前评测模型已不可用，请等正在运行的任务结束后重试。")
+            selected = available[0]
+            con.execute("UPDATE model_route SET account_model=? WHERE id=1", (selected,))
+        return "deepseek-account/" + selected
     if not api_key():
         raise HTTPException(409,"请先打开批次页的「模型设置」，填写服务地址和 API Key。")
     try:
         chat_endpoint()
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from exc
+    return MODEL
+
+
+def enqueue_run(con, batch, request_id, retry_of=None, incremental=False, *, prepared_model=None):
+    require_worker()
+    if SCORER_VERSION != version():
+        raise HTTPException(409,"评测代码已更新，请重启工作台。")
+    model = prepared_model or prepare_run_model(con)
     rid = uuid.uuid4().hex
     con.execute("""INSERT INTO runs(id,batch,request,state,created,model,version,retry_of,incremental)
                    VALUES(?,?,?,'queued',?,?,?,?,?)""",
-                (rid,batch,request_id or uuid.uuid4().hex,now(),MODEL,SCORER_VERSION,retry_of,int(incremental)))
+                (rid,batch,request_id or uuid.uuid4().hex,now(),model,SCORER_VERSION,retry_of,int(incremental)))
     return {"id":rid}
 
 
@@ -344,11 +369,11 @@ def scored_cases(run:str,offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=50
 def diagnose_case(run:str,q:int):
     with db() as con:
         case = first(con,"SELECT c.* FROM cases c JOIN runs r ON r.batch=c.batch WHERE r.id=? AND c.id=?",(run,q))
-    return diagnose_stored(run,q,raw_case(case),api_key())
+    return diagnose_stored(run,q,raw_case(case),None)
 
 
-def requires_new_run(info, versions):
-    return (info["version"] != SCORER_VERSION or info["model"] != MODEL
+def requires_new_run(info, versions, model=None):
+    return (info["version"] != SCORER_VERSION or info["model"] != (model or run_model())
             or any(v["version"] != SCORER_VERSION for v in versions))
 
 
@@ -356,7 +381,7 @@ def requires_new_run(info, versions):
 def retry_diagnoses(run:str):
     with db() as con:
         con.execute("BEGIN IMMEDIATE")
-        info = first(con,"SELECT state,batch,diagnosis_only FROM runs WHERE id=?",(run,))
+        info = first(con,"SELECT state,batch,model,diagnosis_only FROM runs WHERE id=?",(run,))
         require_worker()
         if info["diagnosis_only"] and info["state"] in ("running","queued"):
             return {"id":run}
@@ -369,6 +394,8 @@ def retry_diagnoses(run:str):
                            AND state='running' AND claim LIKE 'batch:%'""",(run,))
         changed = con.execute("UPDATE diagnoses SET state='queued',error='',claim=NULL,started=NULL WHERE run=? AND state='error'",(run,)).rowcount
         if changed or (info["state"]=="failed" and info["diagnosis_only"]):
+            if info["model"] != prepare_run_model(con):
+                raise HTTPException(409, "模型来源已切换，请在当前模式下开始新一轮评测。")
             con.execute("UPDATE runs SET state='queued',finished=NULL,error=NULL,diagnosis_only=1 WHERE id=?",(run,))
         return {"id":run}
 
@@ -387,15 +414,16 @@ def retry(run:str):
             return {"id":run}
         if SCORER_VERSION != version():
             raise HTTPException(409,"评测代码已更新，请重启工作台后重试。")
-        new_round = requires_new_run(info, versions)
+        model = prepare_run_model(con)
+        new_round = requires_new_run(info, versions, model)
         if new_round:
-            existing = con.execute("SELECT id FROM runs WHERE retry_of=? AND version=?",(run,SCORER_VERSION)).fetchone()
+            existing = con.execute("SELECT id FROM runs WHERE retry_of=? AND version=? AND model=?",(run,SCORER_VERSION,model)).fetchone()
             if existing:
                 return {"id":existing[0]}
         if con.execute("SELECT id FROM runs WHERE batch=? AND state IN ('queued','running')",(info["batch"],)).fetchone():
             raise HTTPException(409,"同批次有其他评测正在运行")
         if new_round:
-            return enqueue_run(con,info["batch"],None,retry_of=run)
+            return enqueue_run(con,info["batch"],None,retry_of=run,prepared_model=model)
         con.execute("UPDATE scores SET state='pending',reason='',steps='[]',score=NULL,model=NULL,version=NULL WHERE run=? AND state IN ('error','blocked')",(run,))
         con.execute("UPDATE runs SET state='queued',finished=NULL,error=NULL,retry_version=? WHERE id=?",(SCORER_VERSION,run))
         return {"id":run}

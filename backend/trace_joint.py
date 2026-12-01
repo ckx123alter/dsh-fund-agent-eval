@@ -12,11 +12,10 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-from urllib.request import Request
 
 from bank_evidence import bank_evidence, parent_selection_queries, pick, selection_query_data
-from eval_store import DATA, METRICS, MODEL, api_key, chat_endpoint, warn_baseline_versions
-from llm_client import accept_reply, max_concurrency, request_json, retry_judgment, validate_steps
+from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, api_key, chat_endpoint, warn_baseline_versions
+from llm_client import accept_reply, judge_request, max_concurrency, request_json, retry_judgment, validate_steps
 from project_paths import FRONTEND_DIR, trace_input
 
 
@@ -585,11 +584,10 @@ def request_once(payload, endpoint, key):
         else:
             single, prompt = EXECUTION, EXECUTION_RUBRIC
         payload = payload[EVIDENCE[single]]
-    body = {"model": MODEL, "temperature": 0, "stream": False, "response_format": {"type": "json_object"},
+    body = {"model": model_id(), "temperature": 0, "stream": False, "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": prompt + guidance},
                          {"role": "user", "content": compact_json(payload)}]}
-    req = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    req = judge_request(endpoint, json.dumps(body, ensure_ascii=False).encode("utf-8"), key)
     choice = request_json(req, timeout=240)["choices"][0]
     if choice.get("finish_reason") != "stop":
         raise ValueError(f"模型未完整返回 JSON（{choice.get('finish_reason')}）")
@@ -645,8 +643,6 @@ def score_model_metrics(payload, endpoint, key):
     if not ready:
         return row
     try:
-        if not key:
-            raise ValueError("请在批次页的「模型设置」中配置 API Key 后重试")
         endpoint = endpoint or chat_endpoint()
     except Exception as exc:
         row.update({name: failed(exc) for name, field in EVIDENCE.items() if field in ready})
@@ -688,7 +684,7 @@ def score_model_metrics(payload, endpoint, key):
 
 
 def score_case(record, payload, endpoint, key):
-    return {"id": record["id"], "model": MODEL, "tool_call_rationality": score_tool(record),
+    return {"id": record["id"], "model": model_id(), "tool_call_rationality": score_tool(record),
             **score_model_metrics(payload, endpoint, key)}
 
 
@@ -698,7 +694,7 @@ def load_baseline(data, ids, run_id):
         con.row_factory = sqlite3.Row
         run = con.execute("""SELECT r.id FROM runs r JOIN batches b ON r.batch=b.id
                              WHERE r.id=? AND b.sha=? AND r.model=? AND r.state IN ('complete','diagnosis_failed')""",
-                          (run_id, hashlib.sha256(data).hexdigest(), MODEL)).fetchone()
+                          (run_id, hashlib.sha256(data).hexdigest(), model_id())).fetchone()
         if run is None:
             raise ValueError("基线须为相同原始文件、相同模型的完整工作台评测")
         warn_baseline_versions(con, run_id)
@@ -781,7 +777,7 @@ def main():
             parser.error("--only 包含重复题号或未知题号")
         records = [r for r in records if r["id"] in chosen]
     key, endpoint = api_key(), chat_endpoint()
-    if not key:
+    if endpoint != ACCOUNT_ENDPOINT and not key:
         parser.error("缺少项目模型密钥")
     snapshots = [{"定稿": r["response"]["result"]["structuredContent"].get("understanding") or {}} for r in records]
     pages = render_page_conditions(snapshots)

@@ -7,7 +7,7 @@ import time
 
 import end_to_end_joint as joint
 import trace_joint as trace
-from eval_store import DATA, METRICS, MODEL, api_key, db, now, raw_case, score_versions, version
+from eval_store import DATA, METRICS, model_id, run_model, api_key, db, now, raw_case, score_versions, version
 from failure_diagnosis import diagnose_stored
 from llm_client import judgment_session, max_concurrency, validate_steps, validator_version
 
@@ -47,7 +47,7 @@ def save_scores(run, q, results):
                 reason = display + " · " + reason
             model = v.get("model") or v.get("returned_model")
             if not model and state == "done" and metric not in ("task", "tool"):
-                model = MODEL
+                model = model_id()
             con.execute("""INSERT INTO scores(run,q,metric,state,score,reason,steps,model,version,source_run)
                         VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run,q,metric) DO UPDATE SET
                         state=excluded.state,score=excluded.score,reason=excluded.reason,steps=excluded.steps,
@@ -141,9 +141,9 @@ def case_windows(run, size):
         yield [by_id[q] for q in page]
 
 
-def prepared_cases(run, window, key):
+def prepared_cases(run, window):
     for page in case_windows(run,window):
-        todo = [case for case in page if case["needs_render"] and key]
+        todo = [case for case in page if case["needs_render"]]
         renders = {}
         if todo:
             try:
@@ -161,7 +161,7 @@ def process_run(run):
     key = api_key()
     workers = max_concurrency()
     window = min(32,2*workers)
-    cases = iter(prepared_cases(run,window,key))
+    cases = iter(prepared_cases(run,window))
     # 归因积压时只排队轻量的文件偏移索引，不持有题目原文或无限提交 future。
     ready = deque()
     scoring, diagnosing = {}, set()
@@ -245,7 +245,9 @@ def work(stop):
             try:
                 with db() as con:
                     previous_versions = score_versions(con, run["id"])
-                if not run["diagnosis_only"] and (run["version"] != SCORER_VERSION or run["model"] != MODEL or version() != SCORER_VERSION
+                if run["model"] != run_model():
+                    raise ValueError("模型来源已切换，请在当前模式下开始新一轮评测。")
+                if not run["diagnosis_only"] and (run["version"] != SCORER_VERSION or version() != SCORER_VERSION
                         or any(item["version"] != SCORER_VERSION for item in previous_versions)):
                     raise ValueError("评测代码已更新，请重启工作台后点击「重试失败项」。")
                 process_run(run)

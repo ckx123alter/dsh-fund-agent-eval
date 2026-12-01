@@ -20,6 +20,7 @@ DATA = Path(os.environ.get("FUND_EVAL_DATA") or Path(os.environ["LOCALAPPDATA"])
 METRICS = {"task": "任务完成率", "correct": "答案正确性", "reliable": "结果可靠性",
            "tool": "工具调用合理性", "conditions": "查询条件准确性", "process": "执行过程完整性"}
 MODEL = "deepseek-v4.1-flash"
+ACCOUNT_ENDPOINT = "dsh://deepseek-account/judge"
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_LINE_BYTES = 32 * 1024 * 1024
 MAX_CASES = 10_000
@@ -43,11 +44,30 @@ def config_value(name):
     return ""
 
 
+def model_route():
+    with db() as con:
+        return con.execute("SELECT mode,account_model FROM model_route WHERE id=1").fetchone()
+
+
+def model_id():
+    route = model_route()
+    return route["account_model"] if route["mode"] == "dsh" else MODEL
+
+
+def run_model():
+    route = model_route()
+    return "deepseek-account/" + route["account_model"] if route["mode"] == "dsh" else MODEL
+
+
 def api_key():
+    if model_route()["mode"] == "dsh":
+        return None
     return config_value("TOKEN_PLAN_API_KEY")
 
 
 def chat_endpoint():
+    if model_route()["mode"] == "dsh":
+        return ACCOUNT_ENDPOINT
     return validate_base(config_value("TOKEN_PLAN_BASE_URL")) + "/chat/completions"
 
 
@@ -85,6 +105,8 @@ def initialize():
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript("""
         CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1),base_url TEXT NOT NULL,secret BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS model_route(id INTEGER PRIMARY KEY CHECK(id=1),mode TEXT NOT NULL CHECK(mode IN ('dsh','custom')),account_model TEXT NOT NULL);
+        INSERT OR IGNORE INTO model_route VALUES(1,'dsh','deepseek-flash');
         CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,name TEXT,created TEXT,n INTEGER,sha TEXT);
         CREATE TABLE IF NOT EXISTS pending_file_deletions(batch TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS cases(batch TEXT,id INTEGER,question TEXT,trace_id TEXT,category TEXT,tool TEXT,
@@ -117,7 +139,8 @@ def initialize():
             con.execute("ALTER TABLE runs ADD COLUMN diagnosis_only INTEGER NOT NULL DEFAULT 0")
         con.execute("""UPDATE runs SET state='diagnosis_failed' WHERE state='complete'
                        AND EXISTS (SELECT 1 FROM diagnoses WHERE run=runs.id AND state='error')""")
-        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS retry_source ON runs(retry_of,version) WHERE retry_of IS NOT NULL")
+        con.execute("DROP INDEX IF EXISTS retry_source")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS retry_source_model ON runs(retry_of,version,model) WHERE retry_of IS NOT NULL")
         if "version" not in {c["name"] for c in con.execute("PRAGMA table_info(scores)")}:
             con.execute("ALTER TABLE scores ADD COLUMN version TEXT")
             # 旧系统只允许同版本补评，已有评分可追溯到该轮的创建版本。
@@ -253,6 +276,7 @@ def version():
     modules = ("end_to_end_joint", "trace_joint", "bank_evidence", "eval_worker", "llm_client", "failure_diagnosis")
     for module in modules:
         h.update((BACKEND_DIR / (module + ".py")).read_bytes())
+    h.update((BACKEND_DIR.parent / "account-bridge.js").read_bytes())
     h.update((FRONTEND_DIR / "trace-criteria.js").read_bytes())
     return h.hexdigest()[:16]
 

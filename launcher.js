@@ -31,14 +31,14 @@ function desktopRuntime() {
 export function createLauncher() {
   let instance
   let disposed = false
-  function open() {
+  function open(bridgeEnv = {}) {
     if (disposed) return Promise.reject(new Error('插件已停用'))
     if (instance) return instance.ready
     const { python, node } = desktopRuntime()
     const data = process.env.FUND_EVAL_DATA || join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'dsh-fund-agent-eval', 'data')
     const child = spawn(python, ['-I', '-B', '-u', join(project, 'backend/bootstrap.py')], {
       cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, FUND_EVAL_DATA: data, FUND_EVAL_NODE: node, PYTHONUTF8: '1' },
+      env: { ...process.env, ...bridgeEnv, FUND_EVAL_DATA: data, FUND_EVAL_NODE: node, PYTHONUTF8: '1' },
     })
     // Closing the pipe also stops the server if DSH exits unexpectedly.
     child.stdin.on('error', () => {})
