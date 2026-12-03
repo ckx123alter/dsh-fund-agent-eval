@@ -1,6 +1,6 @@
 # 基金问答 Agent 评测
 
-**1.1.0 · 适用于 Windows 64 位的 DeepSeek Harness（DSH）桌面版**
+**1.0.0 · 适用于 Windows 64 位的 DeepSeek Harness（DSH）桌面版**
 
 把基金问答 Agent 的运行记录导进来，就能逐题查看六项指标的评分，了解哪些回答出了问题、为什么出错。
 
