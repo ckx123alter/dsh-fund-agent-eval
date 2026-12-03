@@ -9,8 +9,8 @@ import re
 import sqlite3
 from contextlib import closing
 
-from bank_evidence import decode_body, parent_selection_queries, pick, selection_query_data
-from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, run_model, api_key, chat_endpoint, warn_baseline_versions
+from bank_evidence import decode_body, parent_selection_queries, pick, selection_query_data, selection_response
+from eval_store import ACCOUNT_ENDPOINT, DATA, METRICS, model_id, run_model, source_id, api_key, chat_endpoint, warn_baseline_versions
 from llm_client import accept_reply, judge_request, max_concurrency, request_json, retry_judgment, validate_steps
 from project_paths import trace_input
 
@@ -293,30 +293,13 @@ def compact_detail(data, request):
     }
 
 
-def dated_columns(columns):
-    """保留表头中日期与字段的对应关系，包括分组表头下有独立日期的列。"""
-    if not isinstance(columns, list):
-        return
-    for column in columns:
-        if not isinstance(column, dict):
-            continue
-        if column.get("date") and (column.get("key") or column.get("value")):
-            yield pick(column, ("key", "value", "date", "unit"))
-        yield from dated_columns(column.get("children"))
-
-
 def bank_evidence(steps):
     parents = parent_selection_queries(steps)
     for step in steps:
         if step["stage"] != "data.http":
             continue
         raw = step.get("raw_call", {})
-        try:
-            request = json.loads(raw.get("request", {}).get("body") or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(request, dict):
-            continue
+        request, _ = decode_body(raw.get("request", {}).get("body"))
         response, partial = decode_body(raw.get("response", {}).get("body"))
         data = response.get("data")
         data = data if isinstance(data, dict) else {}
@@ -329,10 +312,7 @@ def bank_evidence(steps):
                 query_input = selection_query_data(parent).get("query_input")
                 if query_input is not None:
                     entry["query_input"] = query_input
-            entry["response"] = pick(data, ("total", "records"))
-            dates = list(dated_columns(data.get("head")))
-            if dates:
-                entry["response"]["head"] = dates
+            entry["response"] = selection_response(data, request)
         elif "recallParams" in request:
             entry["response"] = {
                 "total": data.get("total"),
@@ -490,8 +470,8 @@ def baseline_for(data_hash, run_id, ids):
     with closing(sqlite3.connect(uri, uri=True)) as con:
         con.row_factory = sqlite3.Row
         run = con.execute("""SELECT r.id FROM runs r JOIN batches b ON b.id=r.batch
-                             WHERE r.id=? AND b.sha=? AND r.state IN ('complete','diagnosis_failed') AND r.model=?""",
-                          (run_id, data_hash, run_model())).fetchone()
+                             WHERE r.id=? AND b.sha=? AND r.state IN ('complete','diagnosis_failed') AND r.model=? AND r.source_id=?""",
+                          (run_id, data_hash, run_model(), source_id())).fetchone()
         if not run:
             raise ValueError("基线须为相同 JSONL、相同模型的已完成自动评测批次")
         warn_baseline_versions(con, run_id)

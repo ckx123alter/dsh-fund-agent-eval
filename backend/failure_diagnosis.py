@@ -4,7 +4,7 @@ import time
 import uuid
 
 from bank_evidence import bank_evidence, pick
-from eval_store import METRICS, api_key, model_id, run_model, db
+from eval_store import METRICS, SOURCE_CHANGED, api_key, model_id, run_model, source_id, db
 from end_to_end_joint import generated_answer
 from llm_client import accept_reply, judgment_session, request_judgment, validator_version
 from trace_joint import condition_history
@@ -236,9 +236,9 @@ def diagnose_stored(run, q, raw, key, *, batch_worker=False):
         if previous and (previous["state"] == "done" or
                          previous["state"] == "running" and time.time() - previous["started"] < 1800):
             return {"state": previous["state"], "issues": json.loads(previous["issues"]), "source_run":previous["source_run"]}
-        info = con.execute("SELECT incremental,model FROM runs WHERE id=?", (run,)).fetchone()
-        if info["model"] != run_model():
-            return {"state":"error","issues":[],"error":"模型来源已切换，请在当前模式下开始新一轮评测。"}
+        info = con.execute("SELECT incremental,model,source_id FROM runs WHERE id=?", (run,)).fetchone()
+        if info["model"] != run_model() or info["source_id"] != source_id():
+            return {"state":"error","issues":[],"error":SOURCE_CHANGED}
         if key is None:
             key = api_key()
         incremental = info["incremental"]

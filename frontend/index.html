@@ -178,6 +178,7 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
   </form>
 </dialog>
 <dialog id="detail"><div class="line"><h2 id="detailTitle"></h2><button id="close" type="button" aria-label="关闭">×</button></div><p id="reason"></p><div class="links" id="steps"></div><p id="sourceRun" class="sub" hidden></p></dialog>
+<script src="/panel-session.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -225,7 +226,7 @@ function sortButton(label,onClick){
 }
 function link(text,url,cls){const n=el('a',text,cls);n.href=url;return n}
 function alertText(text){$('alert').hidden=!text;$('alert').textContent=text}
-async function api(path,opts){const res=await fetch(path,opts);if(!res.ok){const body=await res.json().catch(()=>({}));throw Error(body.detail||('请求失败 '+res.status))}return res.json()}
+async function api(path,opts){const res=await panelFetch(path,opts);if(!res.ok){const body=await res.json().catch(()=>({}));throw Error(body.detail||('请求失败 '+res.status))}return res.json()}
 const names={queued:'排队中',running:'评测中',complete:'已完成',partial:'评分部分失败',diagnosis_failed:'评分完成，归因失败',failed:'运行失败'};
 function section(title){const n=el('section',null,'panel');return add(n,el('h2',title))}
 function table(headers,cls){const t=el('table',null,cls),head=t.createTHead().insertRow();headers.forEach(h=>head.append(el('th',h)));t.createTBody();return t}
@@ -333,11 +334,20 @@ function display(v){
   if(v.state==='skipped')return v.score===0?'0':v.reason.startsWith('暂不参评')?'暂不参评':'不适用';
   return states[v.state]??String(v.score);
 }
-function showSourceRun(source,info,label){
+let sourceRequest=0;
+async function showSourceRun(source,info,label){
   const target=$('sourceRun');
+  const request=++sourceRequest;
   target.hidden=!source||source===info.id;
   target.replaceChildren();
-  if(!target.hidden)target.append(link(label,'/batches/'+info.batch+'/runs/'+source));
+  if(target.hidden)return;
+  target.textContent='正在读取来源轮次…';
+  try{
+    const ref=await api('/api/batches/'+info.batch+'/sources/'+encodeURIComponent(source));
+    if(request!==sourceRequest)return;
+    if(ref.available)target.replaceChildren(link(label,'/batches/'+info.batch+'/runs/'+source));
+    else target.textContent=['来源轮次已删除',ref.created&&new Date(ref.created).toLocaleString(),ref.model,'轮次 '+ref.id].filter(Boolean).join(' · ');
+  }catch(e){if(request===sourceRequest)target.textContent='读取来源轮次失败：'+e.message}
 }
 function showDetail(row,key,v,info){
   $('detailTitle').textContent='第 '+row.id+' 题 · '+info.metrics[key]+' · '+display(v);
@@ -353,6 +363,7 @@ function diagnosisCell(tr,row,info){
   }
   if(scores.every(v=>v.state==='done'&&v.score===1)){target.append(el('span','全部通过','diagnosis-pass'));return}
   if(!scores.some(v=>v.state==='done'&&v.score===0)){target.textContent='无独立零分';return}
+  if(info.source_changed&&row.diagnosis?.state!=='done'){target.textContent='需新建评测轮次';return}
   const btn=button('',async()=>{
       btn.disabled=true;
       try{
@@ -549,6 +560,7 @@ function summaryPanel(summary,info){
   const notice=el('div',null,'summary-notice');
   const versions=summary.score_versions;
   const uncertain=versions.length>1||versions.some(v=>!v.version);
+  if(info.source_changed)notice.append(el('p','本轮模型来源已变化或缺少历史记录。再次评测前，可在批次列表的「模型设置」确认服务，然后在轨迹页开始新一轮。','sub'));
   if(uncertain){
     notice.append(el('p','本轮评分版本未统一或有缺失。','sub'));
   }
@@ -556,11 +568,11 @@ function summaryPanel(summary,info){
   if(summary.diagnosis_errors||info.state==='failed'&&info.diagnosis_only){
     const prefix=info.state==='diagnosis_failed'?'六项评分已完成。':'';
     notice.append(el('p',prefix+'归因失败 '+summary.diagnosis_errors+' 题。','sub'));
-    if(!['queued','running'].includes(info.state)&&(info.state!=='failed'||info.diagnosis_only)){
+    if(!info.source_changed&&!['queued','running'].includes(info.state)&&(info.state!=='failed'||info.diagnosis_only)){
       notice.append(button('仅重试失败归因',e=>retryRun(e.currentTarget,info,'retry-diagnoses'),'batch-primary'));
     }
   }
-  if(info.state==='partial'||(info.state==='failed'&&!info.diagnosis_only)||(['complete','diagnosis_failed'].includes(info.state)&&uncertain)){
+  if(!info.source_changed&&(info.state==='partial'||(info.state==='failed'&&!info.diagnosis_only)||(['complete','diagnosis_failed'].includes(info.state)&&uncertain))){
     if(summary.requires_new_run)notice.append(el('p','将按当前版本新建轮次，重新评测全部 '+info.n+' 题的六项指标。','sub'));
     notice.append(button(summary.requires_new_run?'按当前版本重新评测':'重试失败项',
       e=>retryRun(e.currentTarget,info,'retry-failed'),'batch-primary'));

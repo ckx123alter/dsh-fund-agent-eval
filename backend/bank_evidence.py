@@ -7,6 +7,48 @@ def pick(mapping, keys):
     return {key: mapping[key] for key in keys if key in mapping}
 
 
+def selection_response(data, request):
+    # Keep identifiers and fields actually displayed, filtered or sorted by this query.
+    fields = {"secucode", "nameAbbr", "managerCode", "companyCode", "selectName", "searchKeyWord"}
+    display = request.get("displayFields")
+    if isinstance(display, list):
+        fields.update(name for name in display if isinstance(name, str))
+    for spec in (request.get("filter"), request.get("orderBy")):
+        for item in spec if isinstance(spec, list) else [spec]:
+            if isinstance(item, dict) and isinstance(item.get("field"), str):
+                fields.add(item["field"])
+    fields.update(name + suffix for name in tuple(fields) for suffix in (".reportDate", ".date", ".unit"))
+
+    def scalar(value):
+        return value is None or isinstance(value, (str, int, float))
+
+    def excerpt(row):
+        result = {}
+        for key, value in row.items():
+            if key not in fields:
+                continue
+            if scalar(value) or isinstance(value, list) and all(scalar(item) for item in value):
+                result[key] = value
+            elif isinstance(value, dict):
+                result[key] = {k: v for k, v in value.items() if k in ("value","date","unit","reportDate") and scalar(v)}
+        return result
+
+    def headers(columns):
+        for col in columns if isinstance(columns, list) else []:
+            if isinstance(col, dict):
+                if isinstance(col.get("key"), str) and col["key"] in fields:
+                    yield {k:v for k,v in pick(col, ("key","value","date","unit")).items() if scalar(v)}
+                yield from headers(col.get("children"))
+
+    response = {k:v for k,v in pick(data, ("total","size")).items() if scalar(v)}
+    if isinstance(data.get("records"), list):
+        response["records"] = [excerpt(row) for row in data["records"] if isinstance(row, dict)]
+    selected_headers = list(headers(data.get("head")))
+    if selected_headers:
+        response["head"] = selected_headers
+    return response
+
+
 def parent_selection_queries(steps):
     """只用原轨迹中的父子标识，将 HTTP 步骤关联到唯一的业务查询。"""
     by_id = {}
@@ -72,7 +114,7 @@ def bank_evidence(steps, *, requested_fields=()):
         }
         if isinstance(data, dict):
             if "indexTypeCode" in request:
-                bank["response"] = pick(data, ("total", "records", "size"))
+                bank["response"] = selection_response(data, request)
             elif "recallParams" in request:
                 bank["response"] = {
                     "total": data.get("total"),

@@ -12,19 +12,34 @@ concurrency:
 jobs:
   index:
     if: github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test the plugin with the bundled Windows dependencies
+        shell: bash
+        run: |
+          python -m pip install --no-index --find-links wheels -r backend/requirements.txt
+          python -B -m unittest discover -s tests -v
+          node --test
       - name: Generate repository index
         run: node scripts/update-index.mjs
       - name: Save index on default branch
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- index.json
           if ! git diff --cached --quiet; then
             git commit -m "Update DSH plugin index"
-            git push
+            git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
           fi

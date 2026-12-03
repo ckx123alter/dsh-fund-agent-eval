@@ -7,7 +7,7 @@ import time
 
 import end_to_end_joint as joint
 import trace_joint as trace
-from eval_store import DATA, METRICS, model_id, run_model, api_key, db, now, raw_case, score_versions, version
+from eval_store import DATA, METRICS, SOURCE_CHANGED, model_id, run_model, source_id, api_key, db, now, raw_case, score_versions, version
 from failure_diagnosis import diagnose_stored
 from llm_client import judgment_session, max_concurrency, validate_steps, validator_version
 
@@ -245,8 +245,8 @@ def work(stop):
             try:
                 with db() as con:
                     previous_versions = score_versions(con, run["id"])
-                if run["model"] != run_model():
-                    raise ValueError("模型来源已切换，请在当前模式下开始新一轮评测。")
+                if run["model"] != run_model() or run["source_id"] != source_id():
+                    raise ValueError(SOURCE_CHANGED)
                 if not run["diagnosis_only"] and (run["version"] != SCORER_VERSION or version() != SCORER_VERSION
                         or any(item["version"] != SCORER_VERSION for item in previous_versions)):
                     raise ValueError("评测代码已更新，请重启工作台后点击「重试失败项」。")

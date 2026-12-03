@@ -9,11 +9,11 @@ from contextvars import ContextVar
 from http.client import HTTPException
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import psutil
 
-from eval_store import ACCOUNT_ENDPOINT, DATA, chat_endpoint, config_value, db
+from eval_store import ACCOUNT_ENDPOINT, DATA, SOURCE_CHANGED, chat_endpoint, db
 
 
 _session = ContextVar("judge_session", default=None)
@@ -42,7 +42,7 @@ class JudgmentSession:
             with db() as con:
                 row = con.execute("""SELECT j.run,j.reply FROM judge_responses j
                     JOIN runs r ON r.id=j.run WHERE j.q=? AND j.signature=? AND r.id!=?
-                    AND r.batch=(SELECT batch FROM runs WHERE id=?)
+                    AND (r.batch,r.model,r.source_id)=(SELECT batch,model,source_id FROM runs WHERE id=?)
                     AND r.state IN ('complete','diagnosis_failed','partial')
                     ORDER BY r.created DESC LIMIT 1""",(self.q,self.signature,self.run,self.run)).fetchone()
             if row:
@@ -90,7 +90,7 @@ def retry_judgment(exc):
 
 
 def max_concurrency():
-    value = config_value("LLM_MAX_CONCURRENCY") or "6"
+    value = os.getenv("LLM_MAX_CONCURRENCY", "").strip() or "6"
     if not value.isascii() or not value.isdecimal() or int(value) < 1:
         raise ValueError("LLM_MAX_CONCURRENCY 须为正整数")
     return int(value)
@@ -196,10 +196,12 @@ def account_call(path, data=None, timeout=12):
 
 def judge_request(endpoint, data, key):
     headers = {"Content-Type": "application/json"}
-    if endpoint != ACCOUNT_ENDPOINT:
-        if not key:
-            raise ValueError("请在批次页的「模型设置」中配置自定义 API Key。")
-        headers["Authorization"] = "Bearer " + key
+    if key is not None:
+        if key.endpoint != endpoint:
+            raise ValueError(SOURCE_CHANGED)
+        headers["Authorization"] = "Bearer " + key.token
+    elif endpoint != ACCOUNT_ENDPOINT:
+        raise ValueError("请在批次页的「模型设置」中配置自定义 API Key。")
     return Request(endpoint, data=data, headers=headers)
 
 
@@ -213,7 +215,7 @@ def request_json(request, *, timeout):
         if request.full_url == ACCOUNT_ENDPOINT:
             body = account_call("/judge", request.data, timeout)
         else:
-            with urlopen(request, timeout=timeout) as response:
+            with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
                 body = json.load(response)
     if session and isinstance(body,dict) and body.get("choices"):
         choice = body["choices"][0]

@@ -8,6 +8,7 @@ import sys
 import uuid
 from collections import Counter, defaultdict
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,23 +31,10 @@ class ImportLimitError(ValueError):
     pass
 
 
-def config_value(name):
-    if name == "LLM_MAX_CONCURRENCY":
-        return os.getenv(name, "").strip()
-    with db() as con:
-        row = con.execute("SELECT base_url,secret FROM model_settings WHERE id=1").fetchone()
-    if row is None:
-        return ""
-    if name == "TOKEN_PLAN_BASE_URL":
-        return row["base_url"]
-    if name == "TOKEN_PLAN_API_KEY":
-        return transform(row["secret"], False).decode()
-    return ""
-
-
 def model_route():
     with db() as con:
-        return con.execute("SELECT mode,account_model FROM model_route WHERE id=1").fetchone()
+        return con.execute("""SELECT mode,account_model,base_url FROM model_route
+                              LEFT JOIN model_settings USING(id) WHERE id=1""").fetchone()
 
 
 def model_id():
@@ -59,16 +47,38 @@ def run_model():
     return "deepseek-account/" + route["account_model"] if route["mode"] == "dsh" else MODEL
 
 
+def source_id():
+    route = model_route()
+    if route["mode"] == "dsh":
+        return "deepseek-account"
+    base = validate_base(route["base_url"] or "")
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()
+
+
+SOURCE_CHANGED = "本轮模型服务与当前设置不同，或旧轮次缺少服务记录。请在「模型设置」确认服务后，前往轨迹页开始新一轮评测。"
+
+
+@dataclass(frozen=True)
+class CustomCredential:
+    endpoint: str
+    token: str = field(repr=False)
+
+
 def api_key():
-    if model_route()["mode"] == "dsh":
+    with db() as con:
+        row = con.execute("""SELECT base_url,secret FROM model_route JOIN model_settings USING(id)
+                             WHERE id=1 AND mode='custom'""").fetchone()
+    if row is None:
         return None
-    return config_value("TOKEN_PLAN_API_KEY")
+    endpoint = validate_base(row["base_url"]) + "/chat/completions"
+    return CustomCredential(endpoint, transform(row["secret"], False).decode())
 
 
 def chat_endpoint():
-    if model_route()["mode"] == "dsh":
+    route = model_route()
+    if route["mode"] == "dsh":
         return ACCOUNT_ENDPOINT
-    return validate_base(config_value("TOKEN_PLAN_BASE_URL")) + "/chat/completions"
+    return validate_base(route["base_url"] or "") + "/chat/completions"
 
 
 def validate_base(value):
@@ -76,12 +86,17 @@ def validate_base(value):
     message = "请在「模型设置」中填写有效的 HTTPS 服务基础地址。"
     try:
         parsed = urlsplit(base)
-        valid = parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password
+        port = parsed.port
+        valid = parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None
     except ValueError:
         raise ValueError(message) from None
     if not valid or parsed.query or parsed.fragment or any(c.isspace() for c in base):
         raise ValueError(message)
-    return base
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = "[" + host + "]"
+    authority = host if port in (None, 443) else f"{host}:{port}"
+    return "https://" + authority + parsed.path
 
 
 def now():
@@ -109,6 +124,7 @@ def initialize():
         INSERT OR IGNORE INTO model_route VALUES(1,'dsh','deepseek-flash');
         CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,name TEXT,created TEXT,n INTEGER,sha TEXT);
         CREATE TABLE IF NOT EXISTS pending_file_deletions(batch TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS deleted_run_sources(id TEXT PRIMARY KEY,batch TEXT NOT NULL,created TEXT,model TEXT);
         CREATE TABLE IF NOT EXISTS cases(batch TEXT,id INTEGER,question TEXT,trace_id TEXT,category TEXT,tool TEXT,
             status TEXT,elapsed REAL,tokens INTEGER,pos INTEGER,length INTEGER, PRIMARY KEY(batch,id));
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,batch TEXT,request TEXT,state TEXT,created TEXT,
@@ -124,6 +140,9 @@ def initialize():
         """)
         con.execute("BEGIN IMMEDIATE")
         run_columns = {c["name"] for c in con.execute("PRAGMA table_info(runs)")}
+        if "source_id" not in run_columns:
+            con.execute("ALTER TABLE runs ADD COLUMN source_id TEXT")
+            con.execute("UPDATE runs SET source_id='deepseek-account' WHERE model LIKE 'deepseek-account/%'")
         if "incremental" not in run_columns:
             con.execute("ALTER TABLE runs ADD COLUMN incremental INTEGER NOT NULL DEFAULT 0")
         for table in ("scores","diagnoses"):
@@ -140,7 +159,8 @@ def initialize():
         con.execute("""UPDATE runs SET state='diagnosis_failed' WHERE state='complete'
                        AND EXISTS (SELECT 1 FROM diagnoses WHERE run=runs.id AND state='error')""")
         con.execute("DROP INDEX IF EXISTS retry_source")
-        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS retry_source_model ON runs(retry_of,version,model) WHERE retry_of IS NOT NULL")
+        con.execute("DROP INDEX IF EXISTS retry_source_model")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS retry_source_route ON runs(retry_of,version,model,source_id) WHERE retry_of IS NOT NULL")
         if "version" not in {c["name"] for c in con.execute("PRAGMA table_info(scores)")}:
             con.execute("ALTER TABLE scores ADD COLUMN version TEXT")
             # 旧系统只允许同版本补评，已有评分可追溯到该轮的创建版本。
@@ -178,10 +198,13 @@ def clear_batches(expected_ids):
             raise ValueError("批次列表已变化，请刷新后再清空。")
         if con.execute("SELECT 1 FROM runs WHERE state IN ('queued','running') LIMIT 1").fetchone():
             raise ValueError("仍有评测排队或运行中，请在结束后清空。")
+        if con.execute("SELECT 1 FROM diagnoses WHERE state='running' LIMIT 1").fetchone():
+            raise ValueError("仍有归因进行中，请在结束后清空。")
         con.execute("INSERT INTO pending_file_deletions SELECT id FROM batches")
         con.execute("DELETE FROM diagnoses")
         con.execute("DELETE FROM scores")
         con.execute("DELETE FROM judge_responses")
+        con.execute("DELETE FROM deleted_run_sources")
         con.execute("DELETE FROM runs")
         con.execute("DELETE FROM cases")
         con.execute("DELETE FROM batches")
@@ -195,10 +218,13 @@ def delete_batch(batch):
             return {"deleted": 0, "pending_files": 0}
         if con.execute("SELECT 1 FROM runs WHERE batch=? AND state IN ('queued','running')", (batch,)).fetchone():
             raise ValueError("该批次正在排队或评测中，请在结束后删除。")
+        if con.execute("SELECT 1 FROM diagnoses d JOIN runs r ON d.run=r.id WHERE r.batch=? AND d.state='running'", (batch,)).fetchone():
+            raise ValueError("该批次正在归因，请在结束后删除。")
         con.execute("INSERT INTO pending_file_deletions VALUES(?)", (batch,))
         con.execute("DELETE FROM diagnoses WHERE run IN (SELECT id FROM runs WHERE batch=?)", (batch,))
         con.execute("DELETE FROM scores WHERE run IN (SELECT id FROM runs WHERE batch=?)", (batch,))
         con.execute("DELETE FROM judge_responses WHERE run IN (SELECT id FROM runs WHERE batch=?)",(batch,))
+        con.execute("DELETE FROM deleted_run_sources WHERE batch=?", (batch,))
         con.execute("DELETE FROM runs WHERE batch=?", (batch,))
         con.execute("DELETE FROM cases WHERE batch=?", (batch,))
         con.execute("DELETE FROM batches WHERE id=?", (batch,))

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -31,14 +32,13 @@ function desktopRuntime() {
 export function createLauncher() {
   let instance
   let disposed = false
-  function open(bridgeEnv = {}) {
-    if (disposed) return Promise.reject(new Error('插件已停用'))
-    if (instance) return instance.ready
+  function start(bridgeEnv) {
     const { python, node } = desktopRuntime()
     const data = process.env.FUND_EVAL_DATA || join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'dsh-fund-agent-eval', 'data')
+    const hostKey = randomBytes(32).toString('hex')
     const child = spawn(python, ['-I', '-X', 'utf8', '-B', '-u', join(project, 'backend/bootstrap.py')], {
       cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...bridgeEnv, FUND_EVAL_DATA: data, FUND_EVAL_NODE: node, PYTHONUTF8: '1' },
+      env: { ...process.env, ...bridgeEnv, FUND_EVAL_HOST_KEY: hostKey, FUND_EVAL_DATA: data, FUND_EVAL_NODE: node, PYTHONUTF8: '1' },
     })
     // Closing the pipe also stops the server if DSH exits unexpectedly.
     child.stdin.on('error', () => {})
@@ -62,7 +62,7 @@ export function createLauncher() {
             const response = await fetch(base + '/api/health', { signal: AbortSignal.timeout(1000) })
             if (response.ok && (await response.json()).service === 'dsh-fund-agent-eval') {
               clearTimeout(timer)
-              resolve(base + '/batches')
+              resolve(base)
               return
             }
           } catch { /* Wait for FastAPI lifespan startup. */ }
@@ -70,8 +70,19 @@ export function createLauncher() {
         }
       })
     })
-    instance = { child, ready, closed }
-    return ready
+    instance = { child, ready, closed, hostKey }
+    return instance
+  }
+  async function open(bridgeEnv = {}) {
+    if (disposed) throw new Error('插件已停用')
+    const service = instance || start(bridgeEnv)
+    const base = await service.ready
+    const response = await fetch(base + '/api/session/launch', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + service.hostKey },
+      redirect: 'error', signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) throw new Error('无法建立本地工作台会话，请重新打开插件。')
+    return base + '/batches#launch=' + (await response.json()).ticket
   }
   async function close() {
     disposed = true

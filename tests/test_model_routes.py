@@ -32,8 +32,10 @@ class ModelRouteTests(unittest.TestCase):
                 with eval_store.db() as db:
                     db.execute("UPDATE model_route SET account_model=?", (eval_store.MODEL,))
                     db.execute("INSERT INTO batches(id,sha) VALUES('batch',?)", (digest,))
-                    for name, model in (("account", "deepseek-account/" + eval_store.MODEL), ("custom", eval_store.MODEL)):
-                        db.execute("INSERT INTO runs(id,batch,state,model) VALUES(?,'batch','complete',?)", (name, model))
+                    db.execute("INSERT INTO model_settings VALUES(1,'https://example.invalid',?)",(b'unused',))
+                    for name, model, source in (("account", "deepseek-account/" + eval_store.MODEL, "deepseek-account"),
+                                                ("custom", eval_store.MODEL, hashlib.sha256(b"https://example.invalid").hexdigest())):
+                        db.execute("INSERT INTO runs(id,batch,state,model,source_id) VALUES(?,'batch','complete',?,?)", (name, model, source))
                         db.executemany("INSERT INTO scores(run,q,metric,state,score,version) VALUES(?,1,?,'done',1,'v')",
                                        [(name, metric) for metric in eval_store.METRICS])
                 for mode, match, other in (("dsh", "account", "custom"), ("custom", "custom", "account")):
