@@ -73,16 +73,20 @@ export function createLauncher() {
     instance = { child, ready, closed, hostKey }
     return instance
   }
-  async function open(bridgeEnv = {}) {
+  async function ensureService(bridgeEnv = {}) {
     if (disposed) throw new Error('插件已停用')
     const service = instance || start(bridgeEnv)
     const base = await service.ready
+    return { base, hostKey: service.hostKey }
+  }
+  async function open(bridgeEnv = {}, path = '/batches') {
+    const { base, hostKey } = await ensureService(bridgeEnv)
     const response = await fetch(base + '/api/session/launch', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + service.hostKey },
+      method: 'POST', headers: { Authorization: 'Bearer ' + hostKey },
       redirect: 'error', signal: AbortSignal.timeout(5000),
     })
     if (!response.ok) throw new Error('无法建立本地工作台会话，请重新打开插件。')
-    return base + '/batches#launch=' + (await response.json()).ticket
+    return base + path + '#launch=' + (await response.json()).ticket
   }
   async function close() {
     disposed = true
@@ -91,5 +95,5 @@ export function createLauncher() {
       await instance.closed
     }
   }
-  return { open, close }
+  return { ensureService, open, close }
 }

@@ -12,8 +12,11 @@ class PanelSessions:
         self.tickets = {}
         self.sessions = {}
 
+    def is_host(self, key):
+        return bool(self.host_key) and hmac.compare_digest(key.encode(), self.host_key.encode())
+
     def issue(self, key):
-        if not self.host_key or not hmac.compare_digest(key.encode(), self.host_key.encode()):
+        if not self.is_host(key):
             return None
         now = time.monotonic()
         for store in (self.tickets, self.sessions):

@@ -18,6 +18,8 @@
   },
   "files": [
     "account-bridge.js",
+    "chat-tools.js",
+    "attachment-context.js",
     "host.js",
     "client.js",
     "launcher.js",
@@ -32,10 +34,14 @@
     "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.5 <0.3.0"
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.3.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
       "optional": true
     }
   },

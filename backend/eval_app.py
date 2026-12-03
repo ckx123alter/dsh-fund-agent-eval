@@ -5,7 +5,9 @@ import asyncio
 import json
 import logging
 import multiprocessing
-import uuid
+import run_service
+import case_results
+import chat_runs
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -15,11 +17,10 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from project_paths import FRONTEND_DIR
-from eval_store import MAX_FILE_BYTES, ImportLimitError, METRICS, MODEL, api_key, clear_batches, db, delete_batch, import_batch, initialize, now, raw_case, run_summary, score_versions, version
+from eval_store import MAX_FILE_BYTES, ImportLimitError, METRICS, MODEL, api_key, clear_batches, db, delete_batch, import_batch, initialize, now, raw_case, run_summary, score_versions
 from eval_worker import SCORER_VERSION, WorkerStop, work
 from failure_diagnosis import diagnose_stored
-from eval_store import SOURCE_CHANGED, model_route, run_model, source_id, validate_base
-from llm_client import AccountError, account_call
+from eval_store import model_route, run_model, source_id, validate_base
 from local_settings import transform
 from pydantic import BaseModel, Field
 from web_session import PanelSessions
@@ -88,6 +89,16 @@ def require_worker():
         raise HTTPException(503,message)
 
 
+def run_command(command, *args):
+    require_worker()
+    try:
+        return command(*args)
+    except run_service.RunConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except run_service.MissingRecord as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 panel_sessions = PanelSessions()
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost","127.0.0.1","testserver"])
@@ -108,7 +119,7 @@ async def local_write(request:Request, call_next):
         elif path == "/api/session/exchange" and request.method == "POST":
             if session := panel_sessions.exchange(token):
                 return JSONResponse({"session": session}, headers={"Cache-Control": "no-store"})
-        elif panel_sessions.accepts(token):
+        elif (panel_sessions.is_host(token) if path.startswith("/api/chat/") else panel_sessions.accepts(token)):
             response = await call_next(request)
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -210,6 +221,10 @@ class UploadTooLarge(MultiPartException):
 
 @app.post("/api/batches",status_code=201)
 async def upload(request:Request):
+    return await import_upload(request)
+
+
+async def import_upload(request: Request, expected_sha=None):
     # 文件之外留出 multipart 文件名、边界和部件头的空间。
     maximum = MAX_FILE_BYTES + 64 * 1024
     length = request.headers.get("content-length")
@@ -237,7 +252,7 @@ async def upload(request:Request):
         if not isinstance(file,UploadFile):
             raise HTTPException(422,"缺少轨迹文件")
         name = (file.filename or "轨迹.jsonl").replace("\\","/").split("/")[-1]
-        return await run_in_threadpool(import_batch,file.file,name)
+        return await run_in_threadpool(import_batch,file.file,name,expected_sha)
     except ImportLimitError as exc:
         raise HTTPException(413,str(exc)) from exc
     except ValueError as exc:
@@ -276,76 +291,9 @@ def read_case(batch:str,q:int):
         return raw_case(first(con,"SELECT * FROM cases WHERE batch=? AND id=?",(batch,q)))
 
 
-class NeedAccountModels(Exception):
-    """Roll back the tentative queue transaction before checking the account."""
-
-
-def queue_action(action, *args):
-    try:
-        with db() as con:
-            con.execute("BEGIN IMMEDIATE")
-            return action(con, None, *args)
-    except NeedAccountModels as pending:
-        previous_model = pending.args[0]
-    try:
-        models = account_call("/models")["models"]
-        error = None
-    except AccountError as exc:
-        models, error = [], str(exc)
-    with db() as con:
-        con.execute("BEGIN IMMEDIATE")
-        return action(con, (previous_model, models, error), *args)
-
-
-def prepare_run_model(con, catalog):
-    route = con.execute("SELECT mode,account_model FROM model_route WHERE id=1").fetchone()
-    if catalog is not None and (route["mode"] != "dsh" or route["account_model"] != catalog[0]):
-        raise HTTPException(409, "查询模型期间配置已变化，请确认模型设置后重试。")
-    if route["mode"] == "dsh":
-        selected = route["account_model"]
-        if catalog is None:
-            raise NeedAccountModels(selected)
-        _, available, error = catalog
-        if not available:
-            raise HTTPException(409, error or "当前 DSH 账户没有可用的评测模型。")
-        if selected not in available:
-            if (con.execute("SELECT 1 FROM runs WHERE state IN ('queued','running')").fetchone()
-                    or con.execute("SELECT 1 FROM diagnoses WHERE state='running'").fetchone()):
-                raise HTTPException(409, "当前评测模型已不可用，请等正在运行的任务结束后重试。")
-            selected = available[0]
-            con.execute("UPDATE model_route SET account_model=? WHERE id=1", (selected,))
-        return "deepseek-account/" + selected
-    try:
-        if not api_key():
-            raise HTTPException(409,"请先打开批次页的「模型设置」，填写服务地址和 API Key。")
-    except ValueError as exc:
-        raise HTTPException(409,str(exc)) from exc
-    return MODEL
-
-
-def enqueue_run(con, batch, request_id, model, retry_of=None, incremental=False):
-    require_worker()
-    if SCORER_VERSION != version():
-        raise HTTPException(409,"评测代码已更新，请重启工作台。")
-    rid = uuid.uuid4().hex
-    con.execute("""INSERT INTO runs(id,batch,request,state,created,model,version,retry_of,incremental,source_id)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?)""",
-                (rid,batch,request_id or uuid.uuid4().hex,now(),model,SCORER_VERSION,retry_of,int(incremental),source_id()))
-    return {"id":rid}
-
-
 @app.post("/api/batches/{batch}/runs",status_code=202)
 def start(batch:str, idempotency_key:str=Header(default=""), mode:Literal["full","incremental"]="full"):
-    return queue_action(start_in_queue, batch, idempotency_key, mode)
-
-
-def start_in_queue(con, catalog, batch, idempotency_key, mode):
-    first(con,"SELECT id FROM batches WHERE id=?",(batch,))
-    existing = con.execute("""SELECT id FROM runs WHERE batch=? AND (request=? OR state IN ('queued','running'))
-                            ORDER BY (request=?) DESC LIMIT 1""",(batch,idempotency_key,idempotency_key)).fetchone()
-    if existing:
-        return {"id":existing[0]}
-    return enqueue_run(con,batch,idempotency_key,prepare_run_model(con,catalog),incremental=mode=="incremental")
+    return run_command(run_service.start_run, batch, idempotency_key, mode)
 
 
 @app.get("/api/runs/{run}")
@@ -406,7 +354,7 @@ def summary(run:str):
         diagnosis_errors = con.execute("SELECT COUNT(*) FROM diagnoses WHERE run=? AND state='error'",(run,)).fetchone()[0]
         return {**run_summary(info, cases, scores, diagnoses), "score_versions": versions, "state": info["state"],
                 "diagnosis_errors": diagnosis_errors,
-                "requires_new_run": requires_new_run(info, versions)}
+                "requires_new_run": run_service.requires_new_run(info, versions)}
 
 
 @app.get("/api/runs/{run}/cases")
@@ -427,13 +375,16 @@ def scored_cases(run:str,offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=50
                        WHERE c.batch=? ORDER BY grade IS NULL, grade {order}, c.pos LIMIT ? OFFSET ?"""
             params = (run,sort,*params)
         rows = {r["id"]:{"id":r["id"],"question":r["question"],"scores":{}} for r in con.execute(query,params)}
-        if rows:
-            params = ",".join("?" for _ in rows)
-            for r in con.execute(f"SELECT * FROM scores WHERE run=? AND q IN ({params})",(run,*rows)):
-                rows[r["q"]]["scores"][r["metric"]] = {**dict(r),"steps":json.loads(r["steps"] or "[]")}
-            for r in con.execute(f"SELECT * FROM diagnoses WHERE run=? AND q IN ({params})",(run,*rows)):
-                rows[r["q"]]["diagnosis"] = {"state":r["state"],"issues":json.loads(r["issues"]),"error":r["error"],"source_run":r["source_run"]}
+        case_results.add_evaluations(con, run, rows)
         return list(rows.values())
+
+
+@app.get("/api/runs/{run}/cases/{q}")
+def case_result(run: str, q: int):
+    result = case_results.read_case_result(run, q)
+    if result is None:
+        raise HTTPException(404, "该轮次没有这道题")
+    return result
 
 
 @app.post("/api/runs/{run}/cases/{q}/diagnosis")
@@ -443,71 +394,40 @@ def diagnose_case(run:str,q:int):
     return diagnose_stored(run,q,raw_case(case),None)
 
 
-def requires_new_run(info, versions, model=None):
-    return (info["version"] != SCORER_VERSION or info["model"] != (model or run_model())
-            or any(v["version"] != SCORER_VERSION for v in versions))
-
-
 @app.post("/api/runs/{run}/retry-diagnoses",status_code=202)
 def retry_diagnoses(run:str):
-    return queue_action(queue_diagnoses, run)
-
-
-def queue_diagnoses(con, catalog, run):
-    info = first(con,"SELECT state,batch,model,source_id,diagnosis_only FROM runs WHERE id=?",(run,))
-    require_worker()
-    if info["diagnosis_only"] and info["state"] in ("running","queued"):
-        return {"id":run}
-    if con.execute("SELECT 1 FROM runs WHERE batch=? AND state IN ('queued','running')",(info["batch"],)).fetchone():
-        raise HTTPException(409,"请等同批次正在进行的评测结束后再重试归因。")
-    if info["state"] == "failed" and not info["diagnosis_only"]:
-        raise HTTPException(409,"请先恢复中断的评分任务。")
-    failed = con.execute("SELECT 1 FROM diagnoses WHERE run=? AND state='error' LIMIT 1",(run,)).fetchone()
-    if failed or (info["state"]=="failed" and info["diagnosis_only"]):
-        if info["source_id"] != source_id() or info["model"] != prepare_run_model(con, catalog):
-            raise HTTPException(409, SOURCE_CHANGED)
-        if info["state"] == "failed":
-            con.execute("""UPDATE diagnoses SET state='queued',claim=NULL,started=NULL WHERE run=?
-                           AND state='running' AND claim LIKE 'batch:%'""",(run,))
-        con.execute("UPDATE diagnoses SET state='queued',error='',claim=NULL,started=NULL WHERE run=? AND state='error'",(run,))
-        con.execute("UPDATE runs SET state='queued',finished=NULL,error=NULL,diagnosis_only=1 WHERE id=?",(run,))
-    return {"id":run}
+    return run_command(run_service.retry_attribution, run)
 
 
 @app.post("/api/runs/{run}/retry-failed",status_code=202)
 def retry(run:str):
-    return queue_action(queue_failed_scores, run)
+    return run_command(run_service.retry_failed, run)
 
 
-def queue_failed_scores(con, catalog, run):
-    info = first(con,"SELECT state,batch,version,model,source_id,diagnosis_only FROM runs WHERE id=?",(run,))
-    require_worker()
-    if info["diagnosis_only"] and info["state"]=="failed":
-        raise HTTPException(409,"请使用「仅重试失败归因」恢复归因任务。")
-    versions = score_versions(con, run)
-    uncertain = len(versions) > 1 or any(not v["version"] for v in versions)
-    if info["state"] not in ("partial","failed") and not (info["state"] in ("complete","diagnosis_failed") and uncertain):
-        return {"id":run}
-    if SCORER_VERSION != version():
-        raise HTTPException(409,"评测代码已更新，请重启工作台后重试。")
-    if info["source_id"] != source_id():
-        raise HTTPException(409, SOURCE_CHANGED)
-    model = prepare_run_model(con, catalog)
-    if info["model"] != model:
-        raise HTTPException(409, SOURCE_CHANGED)
-    new_round = requires_new_run(info, versions, model)
-    if new_round:
-        existing = con.execute("SELECT id FROM runs WHERE retry_of=? AND version=? AND model=? AND source_id=?",
-                               (run,SCORER_VERSION,model,info["source_id"])).fetchone()
-        if existing:
-            return {"id":existing[0]}
-    if con.execute("SELECT id FROM runs WHERE batch=? AND state IN ('queued','running')",(info["batch"],)).fetchone():
-        raise HTTPException(409,"同批次有其他评测正在运行")
-    if new_round:
-        return enqueue_run(con,info["batch"],None,model,retry_of=run)
-    con.execute("UPDATE scores SET state='pending',reason='',steps='[]',score=NULL,model=NULL,version=NULL WHERE run=? AND state IN ('error','blocked')",(run,))
-    con.execute("UPDATE runs SET state='queued',finished=NULL,error=NULL,retry_version=? WHERE id=?",(SCORER_VERSION,run))
-    return {"id":run}
+class ChatStart(BaseModel):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_id: str = Field(min_length=1, max_length=160)
+    rerun: bool = False
 
 
+@app.put("/api/chat/files/{digest}")
+async def upload_attachment(digest: str, request: Request):
+    if not chat_runs.valid_digest(digest):
+        raise HTTPException(422, "无效的附件指纹")
+    return await import_upload(request, digest)
 
+
+@app.post("/api/chat/{session}/start")
+def chat_start(session: str, values: ChatStart):
+    return run_command(chat_runs.start, session, values.digest, values.request_id, values.rerun)
+
+
+@app.get("/api/chat/{session}/result")
+def chat_result(session: str, digest: str | None = None, question: int | None = None):
+    selected = chat_runs.find_run(session, digest)
+    if not selected:
+        raise HTTPException(404, "没有找到对应的评测轮次。请先上传轨迹并开始评测。")
+    if question is not None:
+        return {**selected, **case_result(selected["run"], question)}
+    info = progress(selected["run"])
+    return {**selected, **{key: info[key] for key in ("state", "n", "finished_cases", "counts")}}

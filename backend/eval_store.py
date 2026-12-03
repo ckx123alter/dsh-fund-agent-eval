@@ -123,12 +123,17 @@ def initialize():
         CREATE TABLE IF NOT EXISTS model_route(id INTEGER PRIMARY KEY CHECK(id=1),mode TEXT NOT NULL CHECK(mode IN ('dsh','custom')),account_model TEXT NOT NULL);
         INSERT OR IGNORE INTO model_route VALUES(1,'dsh','deepseek-flash');
         CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,name TEXT,created TEXT,n INTEGER,sha TEXT);
+        CREATE INDEX IF NOT EXISTS batches_sha ON batches(sha);
+        CREATE TABLE IF NOT EXISTS chat_selection(session TEXT PRIMARY KEY,run TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS chat_selected_run ON chat_selection(run);
         CREATE TABLE IF NOT EXISTS pending_file_deletions(batch TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS deleted_run_sources(id TEXT PRIMARY KEY,batch TEXT NOT NULL,created TEXT,model TEXT);
         CREATE TABLE IF NOT EXISTS cases(batch TEXT,id INTEGER,question TEXT,trace_id TEXT,category TEXT,tool TEXT,
             status TEXT,elapsed REAL,tokens INTEGER,pos INTEGER,length INTEGER, PRIMARY KEY(batch,id));
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,batch TEXT,request TEXT,state TEXT,created TEXT,
             started TEXT,finished TEXT,heartbeat TEXT,model TEXT,version TEXT, UNIQUE(batch,request));
+        CREATE TRIGGER IF NOT EXISTS forget_chat_selection AFTER DELETE ON runs
+            BEGIN DELETE FROM chat_selection WHERE run=OLD.id; END;
         CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(batch) WHERE state IN ('queued','running');
         CREATE TABLE IF NOT EXISTS scores(run TEXT,q INTEGER,metric TEXT,state TEXT,score,reason TEXT,
             steps TEXT, model TEXT,attempts INTEGER DEFAULT 1,PRIMARY KEY(run,q,metric));
@@ -231,7 +236,11 @@ def delete_batch(batch):
     return {"deleted": 1, "pending_files": remove_cleared_files(batch)}
 
 
-def import_batch(file, name):
+class ExistingBatch(Exception):
+    """Discard the staged copy after its file handle has closed."""
+
+
+def import_batch(file, name, expected_sha=None):
     batch = uuid.uuid4().hex
     path = DATA / (batch + ".jsonl")
     rows, seen = [], set()
@@ -283,8 +292,19 @@ def import_batch(file, name):
                 raise ValueError("文件没有轨迹记录")
             con.executemany("INSERT INTO import_index VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
             con.commit()  # 临时索引已齐备，一次事务发布原文索引和批次。
+            if expected_sha is not None:
+                if sha.hexdigest() != expected_sha:
+                    raise ValueError("附件内容与本次会话的文件指纹不一致，请重新上传。")
+                con.execute("BEGIN IMMEDIATE")
+                existing = con.execute("SELECT id,n FROM batches WHERE sha=? ORDER BY rowid DESC LIMIT 1",
+                                       (expected_sha,)).fetchone()
+                if existing:
+                    raise ExistingBatch(dict(existing))
             con.execute("INSERT INTO batches VALUES(?,?,?,?,?)",(batch, name, now(), len(seen),sha.hexdigest()))
             con.execute("INSERT INTO cases SELECT * FROM import_index")
+    except ExistingBatch as found:
+        path.unlink(missing_ok=True)
+        return found.args[0]
     except BaseException:
         path.unlink(missing_ok=True)
         raise

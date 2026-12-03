@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+import run_service
 import eval_app
 import eval_store
 
@@ -40,14 +41,14 @@ class QueueAndSourceTests(unittest.TestCase):
 
     def test_concurrent_start_uses_existing_run_without_waiting_on_a_write_lock(self):
         other = self.catalog_writer("INSERT INTO runs(id,batch,state) VALUES('other',?,'queued')", (self.batch,))
-        with patch.object(eval_app, "account_call", side_effect=other) as account:
+        with patch.object(run_service, "account_call", side_effect=other) as account:
             self.assertEqual(eval_app.start(self.batch, "request"), {"id": "other"})
             self.assertEqual(eval_app.start(self.batch, "request"), {"id": "other"})
             account.assert_called_once()
 
     def test_change_of_route_during_catalog_lookup_requires_confirmation(self):
         other = self.catalog_writer("UPDATE model_route SET mode='custom'")
-        with patch.object(eval_app, "account_call", side_effect=other), self.assertRaises(eval_app.HTTPException) as exc:
+        with patch.object(run_service, "account_call", side_effect=other), self.assertRaises(eval_app.HTTPException) as exc:
             eval_app.start(self.batch, "request")
         self.assertEqual(exc.exception.status_code, 409)
         with eval_store.db() as con:
@@ -56,7 +57,7 @@ class QueueAndSourceTests(unittest.TestCase):
     def test_both_retry_paths_leave_database_writable_during_lookup(self):
         other = self.catalog_writer("UPDATE batches SET name='updated' WHERE id=?", (self.batch,))
         self.insert_run("scoring", "partial")
-        with patch.object(eval_app, "account_call", side_effect=other) as account:
+        with patch.object(run_service, "account_call", side_effect=other) as account:
             self.assertEqual(eval_app.retry("scoring"), {"id": "scoring"})
             with eval_store.db() as con:
                 con.execute("UPDATE runs SET state='complete' WHERE id='scoring'")
