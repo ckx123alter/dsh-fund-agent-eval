@@ -1,6 +1,6 @@
 """Read persisted per-question results without invoking any model."""
 import json
-from eval_store import MissingRecord
+from eval_store import METRICS, MissingRecord
 
 
 def add_evaluations(con, run, rows):
@@ -18,6 +18,6 @@ def read_case_result(con, run, question):
                           WHERE r.id=? AND c.id=?""", (run, question)).fetchone()
     if item is None:
         raise MissingRecord("该轮次没有这道题")
-    result = {**dict(item), "scores": {}, "diagnosis": None}
+    result = {**dict(item), "metrics": METRICS, "scores": {}, "diagnosis": None}
     add_evaluations(con, run, {question: result})
     return result

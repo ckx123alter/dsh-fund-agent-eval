@@ -346,6 +346,18 @@ def summary(run:str):
         return run_results.snapshot(run_results.summary, run)
 
 
+@app.post("/api/runs/{run}/report.docx")
+def download_word_report(run: str):
+    from word_report import build_report
+    from report_download import save_report
+    filename, contents = build_report(run)
+    try:
+        path = save_report(filename, contents)
+    except OSError as exc:
+        raise HTTPException(500, "报告未保存，请检查下载目录的写入权限和可用空间") from exc
+    return {"path": str(path)}
+
+
 @app.get("/api/runs/{run}/cases")
 def scored_cases(run:str,offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=500),
                  sort:str="id",direction:Literal["asc","desc"]="asc"):

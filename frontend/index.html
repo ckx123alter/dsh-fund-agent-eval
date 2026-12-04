@@ -11,7 +11,9 @@
   @keyframes result-arrive{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 }
 .run-selector{display:inline-flex;align-items:center;flex:none;white-space:nowrap;font-size:14px;color:var(--muted)}
-.run-actions{display:flex;align-items:center;gap:8px;max-width:100%;flex:none}
+.run-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%}
+.report-status:empty{display:none}
+.report-status:not(:empty){flex-basis:100%;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 @media(max-width:430px){.run-actions .run-selector{flex-direction:column;align-items:flex-start;min-width:0;flex:0 1 auto}.run-actions{align-items:flex-end}}
 @media(max-width:650px){.result-heading{flex-direction:column;align-items:flex-start;gap:8px}.result-heading h1{max-width:100%}}
 .result-heading select{flex:none;max-width:100%;font:15px/1.55 "Noto Sans SC","Microsoft YaHei",sans-serif;color:var(--ink)}
@@ -673,7 +675,20 @@ function runSelector(runs,current){
     option.value=run.id;select.append(option);
   }
   select.value=current;
-  const remove=button('删除本次评测结果',async()=>{
+  const status=el('span','','report-status');
+  status.setAttribute('role','status');
+  const download=button('下载评测报告',async()=>{
+    if(select.value!==route[2])return;
+    download.disabled=true;select.disabled=true;
+    download.setAttribute('aria-busy','true');status.textContent='';
+    try{
+      const path='/api/runs/'+encodeURIComponent(route[2])+'/report.docx';
+      await api(path,{method:'POST'});
+    }catch(err){status.textContent='下载失败：'+err.message}
+    finally{download.removeAttribute('aria-busy');download.disabled=false;select.disabled=false}
+  },'batch-primary');
+  download.setAttribute('aria-label','下载评测报告');
+  const remove=button('删除本次结果',async()=>{
     const option=select.selectedOptions[0];
     if(!option||option.value!==route[2])return;
     if(!await confirmDeletion('确定删除「'+option.textContent+'」的本次评测结果？本次评分和失败归因将一并删除，无法恢复。'))return;
@@ -686,8 +701,8 @@ function runSelector(runs,current){
     }catch(err){content.inert=false;alertText(err.message)}
   },'batch-primary card-delete');
   remove.disabled=!select.value;
-  select.onchange=()=>switchRun(select,remove);
-  return add(el('div',null,'run-actions'),add(el('label','评测时间：','run-selector'),select),remove);
+  select.onchange=()=>{status.textContent='';switchRun(select,remove,download)};
+  return add(el('div',null,'run-actions'),add(el('label','评测时间：','run-selector'),select),download,remove,status);
 }
 async function resultSections(info,search){
   const [summary,results]=await Promise.all([api('/api/runs/'+info.id+'/summary'),resultPanel(info,search)]);
@@ -696,7 +711,7 @@ async function resultSections(info,search){
   return [overview,summaryPanel(summary,info),results];
 }
 let switchRequest=0;
-async function switchRun(select,remove){
+async function switchRun(select,remove,download){
   const request=++switchRequest;
   const id=select.value;
   const heading=select.closest('.result-heading');
@@ -704,6 +719,7 @@ async function switchRun(select,remove){
   const current=()=>request===switchRequest&&heading.isConnected;
   const setBusy=busy=>{
     remove.disabled=busy;
+    download.disabled=busy;
     content.setAttribute('aria-busy',String(busy));
     for(const item of content.children)if(item!==heading)item.inert=busy;
   };
