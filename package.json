@@ -18,6 +18,7 @@
   },
   "files": [
     "account-bridge.js",
+    "chat-evaluation.js",
     "chat-tools.js",
     "attachment-context.js",
     "trace-source.js",

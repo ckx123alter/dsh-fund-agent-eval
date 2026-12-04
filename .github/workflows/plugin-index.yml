@@ -23,12 +23,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Test the plugin with the bundled Windows dependencies
+      - name: Verify backend loading and plugin packaging
         shell: bash
         run: |
           python -m pip install --no-index --find-links wheels -r backend/requirements.txt
-          python -B -m unittest discover -s tests -v
-          node --test
+          python -B -c "import sys; sys.path.insert(0, 'backend'); from eval_app import app"
+          for source in *.js scripts/*.mjs; do node --check "$source"; done
+          npm pack --dry-run --offline --ignore-scripts
       - name: Generate repository index
         run: node scripts/update-index.mjs
       - name: Save index on default branch

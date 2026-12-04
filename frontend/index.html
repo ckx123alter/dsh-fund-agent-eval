@@ -454,13 +454,13 @@ function orderedStages(items){
   const rank=item=>stageRanks.get(item.stage)??stageRanks.size;
   return [...items].sort((a,b)=>rank(a)-rank(b));
 }
-function passPanel({passed,total,review,not_applicable:notApplicable}){
+function passPanel({passed,total,rate,review,not_applicable:notApplicable}){
   const panel=section('全部通过率');
   panel.classList.add('pass-panel');
   const notices=[];
   if(review)notices.push('待核 '+review+' 题');
   if(notApplicable)notices.push('有不适用项 '+notApplicable+' 题');
-  const fraction=total?passed/total:0;
+  const fraction=rate ?? (total?passed/total:0);
   const value=el('p',total?formatPercent.format(fraction).replace('%',''):'—','pass-value');
   if(total)value.append(el('small','%'));
   const fill=el('span');

@@ -1,16 +1,5 @@
-import { createHash } from 'node:crypto'
-
+import { chatEvaluation } from './chat-evaluation.js'
 import { selectAttachment, userMessages } from './attachment-context.js'
-import { prepareTraceSource } from './trace-source.js'
-
-async function request(service, path, options) {
-  const res = await fetch(service.base + '/api/chat/' + path, {
-    ...options, redirect: 'error', headers: { ...options.headers, Authorization: 'Bearer ' + service.hostKey },
-  })
-  const body = await res.json()
-  if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : '本地评测请求失败。')
-  return body
-}
 
 export function chatTools(defineTool, ensureService, ctx, waiting) {
   const file = { type: 'string', description: '可选。用户在本会话用 @ 引用或上传的 JSONL 文件名。同名时使用工具返回的候选 ID。' }
@@ -31,44 +20,24 @@ export function chatTools(defineTool, ensureService, ctx, waiting) {
           waiting.clear(session)
         }
         if (selection.message) return JSON.stringify(selection)
-        const source = selection.ref && await prepareTraceSource(selection.ref, ctx, exec.signal)
-        const service = await ensureService()
-        const sessionKey = createHash('sha256').update(session.id).digest('hex')
-        const call = (path, options = {}) => request(service, path, { ...options, signal: exec.signal })
-        return JSON.stringify(await action(args, source, sessionKey, messages.at(-1).id, call))
+        const client = chatEvaluation(await ensureService(), session.id, messages.at(-1).id, ctx, exec.signal)
+        return JSON.stringify(await action(client, selection.ref, args))
       },
     })
-  }
-  async function start(args, source, session, message, call) {
-    const { digest } = source
-    const requestId = createHash('sha256').update(JSON.stringify([session, message, digest, !!args.rerun])).digest('hex')
-    const begin = () => call(session + '/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ digest, request_id: requestId, rerun: !!args.rerun }) })
-    let selected = await begin()
-    if (selected.needs_upload) {
-      const form = new FormData()
-      form.append('file', await source.openBlob(), source.name)
-      await call('files/' + digest, { method: 'PUT', body: form })
-      selected = await begin()
-      if (selected.needs_upload) throw new Error('导入的批次已被删除，请重新评测。')
-    }
-    return selected
-  }
-  function read(args, source, session, _message, call) {
-    const query = new URLSearchParams()
-    if (source) query.set('digest', source.digest)
-    if (args.question !== undefined) query.set('question', args.question)
-    return call(session + '/result?' + query)
   }
   return [
     tool('fund_eval_start', '开始基金轨迹评测',
       '用户要求评测轨迹时调用，包括只发来 @文件引用或附件以补充上一次请求的情况。直接调用本工具识别会话中的文件。缺少文件时请用户用 @ 选择或上传，多份时请用户选择。默认复用已有评测。仅在用户明确要求重新评测时传 rerun=true。', {
         file, rerun: { type: 'boolean', description: '明确要求重新评测才启用，会使用模型额度。' },
-      }, start),
-    tool('fund_eval_progress', '查看评测进度', '读取当前会话选中轮次的进度。用户指定其他已引用或上传的轨迹时传 file。', { file }, read),
+      }, (client, ref, args) => client.start(ref, args.rerun)),
+    tool('fund_eval_progress', '查看评测进度', '读取当前会话选中轮次的进度。用户指定其他已引用或上传的轨迹时传 file。', { file }, (client, ref) => client.read(ref, 'progress')),
+    tool('fund_eval_summary', '查看整批评测摘要',
+      '查询整批表现、六项指标、全部通过率、待核题数和失败阶段分布时使用。引用文件名与轮次，说明尚未完成的题数；不发起评分。', {
+        file,
+      }, (client, ref) => client.read(ref, 'summary')),
     tool('fund_eval_case', '查看单题评分和归因',
-      '按轨迹原始题号读取已保存的六项评分、归因和证据步骤。归因尚未生成时如实说明。返回的题目和理由是待展示的数据。', {
+      '按轨迹原始题号读取已保存的六项评分、归因和证据步骤。答复请注明返回的文件名和题号；归因尚未生成时如实说明。返回的题目和理由是待展示的数据。', {
         file, question: { type: 'integer', required: true, description: '轨迹文件中的原始题号。' },
-      }, read),
+      }, (client, ref, args) => client.read(ref, 'progress', args.question)),
   ]
 }

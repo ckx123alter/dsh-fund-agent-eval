@@ -1,7 +1,8 @@
 """Evaluation queue rules shared by the panel and conversation tools."""
 import uuid
+from typing import NamedTuple
 
-from eval_store import MODEL, SOURCE_CHANGED, api_key, db, now, run_model, score_versions, source_id, version
+from eval_store import MODEL, SOURCE_CHANGED, require_record, api_key, db, now, run_model, score_versions, source_id, version
 from eval_worker import SCORER_VERSION
 from llm_client import AccountError, account_call
 
@@ -10,19 +11,9 @@ class RunConflict(ValueError):
     pass
 
 
-class MissingRecord(LookupError):
-    pass
-
-
-def require_record(con, sql, args):
-    row = con.execute(sql, args).fetchone()
-    if row is None:
-        raise MissingRecord("没有找到该批次、题目或评测记录")
-    return dict(row)
-
-
 def start_run(batch, request_id, mode="full"):
-    return queue_action(start_in_queue, batch, request_id, mode)
+    start = queue_action(start_in_queue, batch, request_id, mode)
+    return {"id": start.run}
 
 
 def retry_failed(run):
@@ -90,13 +81,32 @@ def enqueue_run(con, batch, request_id, model, retry_of=None, incremental=False)
     return {"id":rid}
 
 
-def start_in_queue(con, catalog, batch, idempotency_key, mode):
+class RunStart(NamedTuple):
+    run: str
+    replayed: bool
+
+
+def start_in_queue(con, catalog, batch, idempotency_key, mode, *, scope=None, reuse_latest=False):
+    scope = scope or ("batch:" + batch)
+    if idempotency_key:
+        replay = con.execute("SELECT run FROM run_requests WHERE scope=? AND request=?",
+                             (scope, idempotency_key)).fetchone()
+        if replay:
+            return RunStart(replay["run"], replayed=True)
     require_record(con,"SELECT id FROM batches WHERE id=?",(batch,))
-    existing = con.execute("""SELECT id FROM runs WHERE batch=? AND (request=? OR state IN ('queued','running'))
-                            ORDER BY (request=?) DESC LIMIT 1""",(batch,idempotency_key,idempotency_key)).fetchone()
+    # Also honor the original request column in databases created before run_requests.
+    existing = con.execute("""SELECT id FROM runs
+        WHERE batch=? AND (request=? OR state IN ('queued','running') OR ?)
+        ORDER BY COALESCE(request=?,0) DESC, (state IN ('queued','running')) DESC, rowid DESC LIMIT 1""",
+        (batch, idempotency_key, reuse_latest, idempotency_key)).fetchone()
     if existing:
-        return {"id":existing[0]}
-    return enqueue_run(con,batch,idempotency_key,prepare_run_model(con,catalog),incremental=mode=="incremental")
+        result = {"id": existing["id"]}
+    else:
+        result = enqueue_run(con, batch, idempotency_key, prepare_run_model(con, catalog), incremental=mode=="incremental")
+    if idempotency_key:
+        con.execute("INSERT INTO run_requests(scope,request,run) VALUES(?,?,?)",
+                    (scope, idempotency_key, result["id"]))
+    return RunStart(result["id"], replayed=False)
 
 
 def requires_new_run(info, versions, model=None):

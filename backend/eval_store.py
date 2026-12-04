@@ -114,6 +114,17 @@ def db():
         con.close()
 
 
+class MissingRecord(LookupError):
+    pass
+
+
+def require_record(con, sql, args):
+    row = con.execute(sql, args).fetchone()
+    if row is None:
+        raise MissingRecord("没有找到该批次、题目或评测记录")
+    return dict(row)
+
+
 def initialize():
     DATA.mkdir(parents=True, exist_ok=True)
     with db() as con:
@@ -126,6 +137,11 @@ def initialize():
         CREATE INDEX IF NOT EXISTS batches_sha ON batches(sha);
         CREATE TABLE IF NOT EXISTS chat_selection(session TEXT PRIMARY KEY,run TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS chat_selected_run ON chat_selection(run);
+        CREATE TABLE IF NOT EXISTS chat_paths(session TEXT,path_key TEXT,batch TEXT NOT NULL,
+            PRIMARY KEY(session,path_key));
+        CREATE INDEX IF NOT EXISTS paths_by_batch ON chat_paths(batch);
+        CREATE TRIGGER IF NOT EXISTS forget_chat_paths AFTER DELETE ON batches
+            BEGIN DELETE FROM chat_paths WHERE batch=OLD.id; END;
         CREATE TABLE IF NOT EXISTS pending_file_deletions(batch TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS deleted_run_sources(id TEXT PRIMARY KEY,batch TEXT NOT NULL,created TEXT,model TEXT);
         CREATE TABLE IF NOT EXISTS cases(batch TEXT,id INTEGER,question TEXT,trace_id TEXT,category TEXT,tool TEXT,
@@ -135,6 +151,11 @@ def initialize():
         CREATE TRIGGER IF NOT EXISTS forget_chat_selection AFTER DELETE ON runs
             BEGIN DELETE FROM chat_selection WHERE run=OLD.id; END;
         CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(batch) WHERE state IN ('queued','running');
+        CREATE TABLE IF NOT EXISTS run_requests(scope TEXT,request TEXT,run TEXT NOT NULL,
+            PRIMARY KEY(scope,request));
+        CREATE INDEX IF NOT EXISTS requests_by_run ON run_requests(run);
+        CREATE TRIGGER IF NOT EXISTS forget_run_requests AFTER DELETE ON runs
+            BEGIN DELETE FROM run_requests WHERE run=OLD.id; END;
         CREATE TABLE IF NOT EXISTS scores(run TEXT,q INTEGER,metric TEXT,state TEXT,score,reason TEXT,
             steps TEXT, model TEXT,attempts INTEGER DEFAULT 1,PRIMARY KEY(run,q,metric));
         CREATE TABLE IF NOT EXISTS diagnoses(run TEXT,q INTEGER,state TEXT,issues TEXT,error TEXT,
@@ -379,7 +400,7 @@ def run_overview(cases, scores, diagnoses):
             diagnosed += bool(question_stages)
 
     return {
-        "all_pass": {"passed": passed, "total": len(cases), "pending": pending,
+        "all_pass": {"passed": passed, "total": len(cases), "rate": passed / len(cases) if cases else None, "pending": pending,
                      "review": review, "not_applicable": not_applicable},
         "attribution": {"diagnosed": diagnosed, "eligible": len(eligible),
                         "stages": [{"stage": stage, "count": count}

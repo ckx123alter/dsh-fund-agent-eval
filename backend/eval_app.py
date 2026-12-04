@@ -1,5 +1,6 @@
 """基金问答 Agent 本地评测服务。"""
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from functools import partial
 from typing import Literal
 import asyncio
 import json
@@ -8,6 +9,7 @@ import multiprocessing
 import run_service
 import case_results
 import chat_runs
+import run_results
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,10 +19,10 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from project_paths import FRONTEND_DIR
-from eval_store import MAX_FILE_BYTES, ImportLimitError, METRICS, MODEL, api_key, clear_batches, db, delete_batch, import_batch, initialize, now, raw_case, run_summary, score_versions
+from eval_store import MAX_FILE_BYTES, ImportLimitError, MissingRecord, require_record, METRICS, MODEL, api_key, clear_batches, db, delete_batch, import_batch, initialize, now, raw_case
 from eval_worker import SCORER_VERSION, WorkerStop, work
 from failure_diagnosis import diagnose_stored
-from eval_store import model_route, run_model, source_id, validate_base
+from eval_store import model_route, validate_base
 from local_settings import transform
 from pydantic import BaseModel, Field
 from web_session import PanelSessions
@@ -89,14 +91,20 @@ def require_worker():
         raise HTTPException(503,message)
 
 
-def run_command(command, *args):
-    require_worker()
+@contextmanager
+def evaluation_errors():
     try:
-        return command(*args)
+        yield
     except run_service.RunConflict as exc:
         raise HTTPException(409, str(exc)) from exc
-    except run_service.MissingRecord as exc:
+    except MissingRecord as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+def run_command(command, *args):
+    require_worker()
+    with evaluation_errors():
+        return command(*args)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -197,10 +205,8 @@ def criteria_asset(batch:str):
 
 
 def first(con,sql,args):
-    row = con.execute(sql,args).fetchone()
-    if row is None:
-        raise HTTPException(404,"没有找到该批次、题目或评测记录")
-    return dict(row)
+    with evaluation_errors():
+        return require_record(con, sql, args)
 
 
 def batch_info(con,batch):
@@ -298,16 +304,8 @@ def start(batch:str, idempotency_key:str=Header(default=""), mode:Literal["full"
 
 @app.get("/api/runs/{run}")
 def progress(run:str):
-    with db() as con:
-        info = first(con,"SELECT * FROM runs WHERE id=?",(run,))
-        batch = batch_info(con,info["batch"])
-        counts = {k:{"done":0,"skipped":0,"error":0,"blocked":0} for k in METRICS}
-        for key,state,n in con.execute("SELECT metric,state,count(*) FROM scores WHERE run=? AND state!='pending' GROUP BY metric,state",(run,)):
-            counts[key][state]=n
-        done = con.execute("""SELECT COUNT(*) FROM (SELECT q FROM scores WHERE run=? AND state IN ('done','skipped')
-                            GROUP BY q HAVING COUNT(*)=?)""",(run,len(METRICS))).fetchone()[0]
-        return {**info,"batch_name":batch["name"],"n":batch["n"],"finished_cases":done,"counts":counts,"metrics":METRICS,
-                "source_changed": info["source_id"] != source_id() or info["model"] != run_model()}
+    with evaluation_errors():
+        return run_results.snapshot(run_results.progress, run)
 
 
 @app.post("/api/batches/{batch}/runs/{run}/delete")
@@ -344,17 +342,8 @@ def source_run_info(batch:str,source:str):
 
 @app.get("/api/runs/{run}/summary")
 def summary(run:str):
-    with db() as con:
-        con.execute("BEGIN")
-        info = first(con,"SELECT * FROM runs WHERE id=?",(run,))
-        cases = con.execute("SELECT * FROM cases WHERE batch=?", (info["batch"],)).fetchall()
-        scores = con.execute("SELECT q,metric,state,score,reason FROM scores WHERE run=?", (run,)).fetchall()
-        diagnoses = con.execute("SELECT q,issues FROM diagnoses WHERE run=? AND state='done'", (run,)).fetchall()
-        versions = score_versions(con, run)
-        diagnosis_errors = con.execute("SELECT COUNT(*) FROM diagnoses WHERE run=? AND state='error'",(run,)).fetchone()[0]
-        return {**run_summary(info, cases, scores, diagnoses), "score_versions": versions, "state": info["state"],
-                "diagnosis_errors": diagnosis_errors,
-                "requires_new_run": run_service.requires_new_run(info, versions)}
+    with evaluation_errors():
+        return run_results.snapshot(run_results.summary, run)
 
 
 @app.get("/api/runs/{run}/cases")
@@ -381,10 +370,8 @@ def scored_cases(run:str,offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=50
 
 @app.get("/api/runs/{run}/cases/{q}")
 def case_result(run: str, q: int):
-    result = case_results.read_case_result(run, q)
-    if result is None:
-        raise HTTPException(404, "该轮次没有这道题")
-    return result
+    with evaluation_errors():
+        return run_results.snapshot(case_results.read_case_result, run, question=q)
 
 
 @app.post("/api/runs/{run}/cases/{q}/diagnosis")
@@ -408,6 +395,7 @@ class ChatStart(BaseModel):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_id: str = Field(min_length=1, max_length=160)
     rerun: bool = False
+    path_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @app.put("/api/chat/files/{digest}")
@@ -419,15 +407,17 @@ async def upload_attachment(digest: str, request: Request):
 
 @app.post("/api/chat/{session}/start")
 def chat_start(session: str, values: ChatStart):
-    return run_command(chat_runs.start, session, values.digest, values.request_id, values.rerun)
+    return run_command(chat_runs.start, session, values.digest, values.request_id, values.rerun, values.path_key)
 
 
 @app.get("/api/chat/{session}/result")
-def chat_result(session: str, digest: str | None = None, question: int | None = None):
-    selected = chat_runs.find_run(session, digest)
-    if not selected:
-        raise HTTPException(404, "没有找到对应的评测轮次。请先上传轨迹并开始评测。")
+def chat_result(session: str, digest: str | None = None, question: int | None = None,
+                view: Literal["progress", "summary"] = "progress", path_key: str | None = None):
+    if question is not None and view == "summary":
+        raise HTTPException(422, "整批摘要不能指定题号")
     if question is not None:
-        return {**selected, **case_result(selected["run"], question)}
-    info = progress(selected["run"])
-    return {**selected, **{key: info[key] for key in ("state", "n", "finished_cases", "counts")}}
+        reader = partial(case_results.read_case_result, question=question)
+    else:
+        reader = run_results.summary if view == "summary" else run_results.chat_progress
+    with evaluation_errors():
+        return chat_runs.read_selected(session, reader, digest=digest, path_key=path_key)
