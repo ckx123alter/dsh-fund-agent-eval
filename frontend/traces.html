@@ -155,6 +155,7 @@ td.numeric { font-family: var(--mono); }
 .json-key { color: #a8d6ff; }.json-string { color: #a9debf; }.json-number { color: #eac090; }.json-literal { color: #d9b4ed; }
 .json-line.field-focus { background: #244c53; box-shadow: -3px 0 var(--signal); }
 .raw-dialog { width: min(1100px,calc(100vw - 32px)); max-height: 90vh; padding: 16px; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; overscroll-behavior: contain; }
+.full-step-toggle { display:inline-flex; align-items:center; gap:6px; padding:5px 2px; color:var(--teal); font-weight:600; }
 .raw-dialog::backdrop { background: #0b1727af; }
 .raw-dialog .raw-code { max-height: calc(90vh - 160px); }
 .dialog-header h3 { font-size: 17px; }.dialog-header button { flex: none; width: 36px; height: 36px; padding: 0; color: var(--teal); font: 24px/1 system-ui,sans-serif; }
@@ -229,6 +230,13 @@ tbody tr:hover, .step-title:hover, .step-title[aria-expanded=true] { background:
 .batch-primary, .batch-secondary, .import { border-radius: 4px; }
 .batch-primary { background: var(--nav); border-color: var(--nav); }
 .batch-primary:hover { background: #2a465f; }
+.raw-search { display:flex; flex:1; align-items:center; gap:6px; min-width:0; }
+.raw-search input { min-width:0; flex:1; max-width:32em; padding:5px 9px; border:1px solid var(--line); border-radius:4px; font:inherit; color:var(--ink); background:white; }
+.raw-search button { min-width:30px; padding:3px 6px; }
+.raw-search button:disabled { opacity:.45; }
+.hit-count { font-variant-numeric:tabular-nums; font-size:12px; white-space:nowrap; }
+.raw-code [data-hit] { color:#142e30; background:#cbe6df; }
+.raw-code .active-hit { color:#fff; background:#16605a; }
 </style>
 </head><body>
 <div id="app"></div>
@@ -328,7 +336,11 @@ tbody tr:hover, .step-title:hover, .step-title[aria-expanded=true] { background:
           <div v-if="opened.has(i)" class="detail-fold"><div class="fold-content"><div class="step-body">
             <raw-view v-if="step.raw_call?.request" title="实际请求" :text="rawText(step.raw_call.request)" @enlarge="showRaw"></raw-view>
             <raw-view v-if="step.raw_call?.response" title="实际返回" :text="rawText(step.raw_call.response)" @enlarge="showRaw"></raw-view>
-            <raw-view title="步骤详情" :text="fmt(step)" :focus-path="focused?.index===i ? ['detail',...focused.path] : null" @enlarge="showRaw"></raw-view>
+            <button v-if="hasRawCall(step)" class="full-step-toggle" type="button"
+                :aria-expanded="fullDetails.has(i)" @click="toggleFullDetails(i)">
+              <span aria-hidden="true">{{ fullDetails.has(i) ? '▾' : '▸' }}</span> 完整步骤详情
+            </button>
+            <raw-view v-if="!hasRawCall(step) || fullDetails.has(i)" title="步骤详情" :text="fmt(step)" :focus-path="focused?.index===i ? ['detail',...focused.path] : null" @enlarge="showRaw"></raw-view>
           </div></div></div>
           </transition>
           </div>
@@ -433,13 +445,64 @@ function jsonLines(text) {
 function traceScrollBehavior() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 }
+function searchRawLines(lines, query) {
+  if (!query) return {lines, count: 0};
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(escaped, 'gi');
+  let count = 0;
+  const highlighted = lines.map(line => {
+    const text = line.tokens.map(token => token.text).join('');
+    const matches = Array.from(text.matchAll(pattern), match => ({
+      start: match.index, end: match.index + match[0].length, id: ++count
+    }));
+    if (!matches.length) return line;
+    const tokens = [];
+    let offset = 0, index = 0;
+    for (const token of line.tokens) {
+      const end = offset + token.text.length;
+      let pos = offset;
+      while (pos < end) {
+        const match = matches[index];
+        const inside = match && pos >= match.start;
+        const next = match ? Math.min(end, inside ? match.end : match.start) : end;
+        tokens.push({kind: token.kind, text: token.text.slice(pos - offset, next - offset),
+          hit: inside ? match.id : undefined});
+        pos = next;
+        if (match && pos === match.end) index++;
+      }
+      offset = end;
+    }
+    return {...line, tokens};
+  });
+  return {lines: highlighted, count};
+}
 const RawView = {
   props:{text:{type:String,default:''},title:{type:String,default:''},focusPath:{default:null},expandable:{type:Boolean,default:true}},
   emits:['enlarge'],
-  template:'<section class="raw-view"><div class="raw-toolbar"><h4 v-if="title">{{ title }}</h4><div class="raw-actions"><button type="button" @click="copy">复制</button><button v-if="expandable" type="button" @click="$emit(\'enlarge\',{title,text,focusPath})">放大查看</button><span class="copy-status" role="status">{{ copyStatus }}</span></div></div><pre ref="code" class="raw-code" tabindex="0" :aria-label="title || \'原文\'"><code><span v-for="(line,i) in lines" :key="i" class="json-line" :class="{\'field-focus\':isFocused(line.path)}"><span v-for="(token,j) in line.tokens" :key="j" :class="token.kind ? \'json-\'+token.kind : null">{{ token.text }}</span></span></code></pre></section>',
+  template: `<section class="raw-view"><div class="raw-toolbar"><h4 v-if="title">{{ title }}</h4><div v-if="!expandable" class="raw-search" role="search" aria-label="本步骤内查找">
+  <input type="search" v-model="query" aria-label="在本步骤内查找" placeholder="在本步骤内查找" @keydown.enter.prevent="moveHit($event.shiftKey ? -1 : 1)">
+  <span class="hit-count" role="status">{{ query ? (result.count ? activeHit + '/' + result.count : '无匹配') : '' }}</span>
+  <button type="button" aria-label="上一个匹配" title="上一个匹配（Shift+Enter）" :disabled="!result.count" @click="moveHit(-1)">↑</button>
+  <button type="button" aria-label="下一个匹配" title="下一个匹配（Enter）" :disabled="!result.count" @click="moveHit(1)">↓</button>
+</div><div v-else class="raw-actions"><button type="button" @click="copy">复制</button><button v-if="expandable" type="button" @click="$emit('enlarge',{title,text,focusPath})">放大查看</button><span class="copy-status" role="status">{{ copyStatus }}</span></div></div><pre ref="code" class="raw-code" tabindex="0" :aria-label="title || '原文'"><code><span v-for="(line,i) in result.lines" :key="i" class="json-line" :class="{'field-focus':isFocused(line.path)}"><span v-for="(token,j) in line.tokens" :key="j" :data-hit="token.hit" :class="[{'active-hit': token.hit === activeHit}, token.kind ? 'json-'+token.kind : null]">{{ token.text }}</span></span></code></pre></section>`,
   setup(props) {
     const code = ref(), copyStatus = ref('');
     const lines = computed(() => jsonLines(props.text));
+    const query = ref(''), activeHit = ref(0);
+    const result = computed(() => searchRawLines(lines.value, query.value));
+    function moveHit(delta) {
+      const count = result.value.count;
+      if (count) activeHit.value = (activeHit.value - 1 + delta + count) % count + 1;
+    }
+    Vue.watch(result, value => { activeHit.value = value.count ? 1 : 0; });
+    Vue.watch([result, activeHit], () => {
+      if (!activeHit.value || !code.value) return;
+      const box = code.value;
+      const hit = box.querySelector('[data-hit="' + activeHit.value + '"]');
+      if (!hit) return;
+      const top = box.scrollTop + hit.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      box.scrollTop = top - box.clientHeight / 3;
+    }, {flush:'post'});
     function isFocused(path) {
       return path && props.focusPath && props.focusPath.every((part,i) => path[i]===part);
     }
@@ -468,7 +531,7 @@ const RawView = {
         box.scrollTo({top, behavior:traceScrollBehavior()});
       }
     },{immediate:true});
-    return {code,copyStatus,lines,isFocused,copy};
+    return {code,copyStatus,result,query,activeHit,moveHit,isFocused,copy};
   }
 };
 createApp({
@@ -596,14 +659,26 @@ createApp({
       if (collapsed.value.has(index)) collapsed.value.delete(index);
       else collapsed.value.add(index);
     }
+    const fullDetails = ref(new Set());
+    function hasRawCall(step) {
+      return Boolean(step.raw_call?.request || step.raw_call?.response);
+    }
+    function toggleFullDetails(index) {
+      if (fullDetails.value.has(index)) fullDetails.value.delete(index);
+      else fullDetails.value.add(index);
+    }
     function toggleStep(index) {
-      if (opened.value.has(index)) opened.value.delete(index);
+      if (opened.value.has(index)) {
+        opened.value.delete(index);
+        fullDetails.value.delete(index);
+      }
       else opened.value.add(index);
     }
     async function showRaw(data) {
       viewer.value = data;
       await Vue.nextTick();
       rawDialog.value.showModal();
+      rawDialog.value.querySelector('.raw-search input')?.focus();
     }
     function closeBackdrop(event) {
       if (event.target !== rawDialog.value) return;
@@ -622,6 +697,7 @@ createApp({
       }
       reveal(stepTree.value);
       opened.value.add(index);
+      if (path.length) fullDetails.value.add(index);
       focused.value = {index,path};
       clearTimeout(focusTimer);
       const target = focused.value;
@@ -775,6 +851,7 @@ createApp({
       clearTimeout(focusTimer);
       selected.value = index;
       opened.value.clear();
+      fullDetails.value.clear();
       collapsed.value.clear();
       focused.value = null;
       rawDialog.value?.close();
@@ -892,7 +969,7 @@ createApp({
 
     return {batchId,latestRun,isActiveRun,starting,startRun,traces, selected, opened, fileInput, filename, error, loading, current, collapsed, visibleSteps, toggleBranch, modelCallerIds,
       dragging, pick, drop, choose, blocks, fmt, rounds, criteria, label, stageName, rawText, duration, tokenCount, querySource,
-      finalQuery, diffText, previousCriterion, focused, jumpStep, toggleStep, viewer, rawDialog, showRaw, closeBackdrop};
+      finalQuery, diffText, previousCriterion, focused, jumpStep, toggleStep, fullDetails, hasRawCall, toggleFullDetails, viewer, rawDialog, showRaw, closeBackdrop};
   }
 }).mount('#app');
 </script>
