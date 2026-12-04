@@ -168,6 +168,10 @@ class AccountError(RuntimeError):
         self.transient = code in (408, 429, 500, 502, 503, 504)
 
 
+class IncompleteModelReply(ValueError):
+    """模型服务有响应，但没有给出完整结果。"""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -217,10 +221,11 @@ def request_json(request, *, timeout):
         else:
             with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
                 body = json.load(response)
-    if session and isinstance(body,dict) and body.get("choices"):
+    if session and isinstance(body,dict) and isinstance(body.get("choices"), list) and body["choices"]:
         choice = body["choices"][0]
-        session.reply = {"choices":[{"finish_reason":choice.get("finish_reason"),
-                                     "message":{"content":choice["message"]["content"]}}]}
+        if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
+            session.reply = {"choices":[{"finish_reason":choice.get("finish_reason"),
+                                         "message":{"content":choice["message"].get("content")}}]}
     return body
 
 
@@ -243,11 +248,25 @@ def request_judgment(payload, key, model, rubric):
     for attempt in range(3):
         try:
             answer = request_json(req, timeout=120)
-            choice = answer["choices"][0]
-            if choice.get("finish_reason") != "stop":
-                raise ValueError("模型未完整返回判定")
-            return choice["message"]["content"]
+            choices = answer.get("choices") if isinstance(answer, dict) else None
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise IncompleteModelReply("模型响应缺少候选答案")
+            choice = choices[0]
+            reason = choice.get("finish_reason")
+            if reason == "content_filter":
+                raise ValueError("模型服务的内容过滤规则阻止了本次输出")
+            if reason == "length":
+                raise IncompleteModelReply("模型达到输出长度上限，结果被截断")
+            if reason != "stop":
+                raise IncompleteModelReply(f"模型未正常结束输出（{reason or '缺少结束标记'}）")
+            message = choice.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, str) or not content.strip():
+                raise IncompleteModelReply("模型未返回文本结果")
+            return content
         except AccountError as exc:
+            if exc.code == 422:
+                raise IncompleteModelReply(str(exc)) from exc
             if not exc.transient or attempt == 2:
                 raise
         except HTTPError as exc:

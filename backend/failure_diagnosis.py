@@ -6,7 +6,7 @@ import uuid
 from bank_evidence import bank_evidence, pick
 from eval_store import METRICS, SOURCE_CHANGED, api_key, model_id, run_model, source_id, db
 from end_to_end_joint import generated_answer
-from llm_client import accept_reply, judgment_session, request_judgment, validator_version
+from llm_client import IncompleteModelReply, accept_reply, judgment_session, request_judgment, validator_version
 from trace_joint import condition_history
 
 STAGES = ("工具调用", "任务规划", "意图理解", "数据查询", "结果生成", "待核")
@@ -206,15 +206,27 @@ def diagnose(raw, scores, key):
     evidence, guide = compact_evidence(payload)
     prompt = prompt_for(payload) + guide
     for attempt in range(2):
-        reply = request_judgment(evidence, key, model_id(), prompt)
         try:
-            issues = assemble(json.loads(reply), payload["failed_metrics"])
-            accept_reply()
-            return issues
-        except (KeyError, ValueError, TypeError) as exc:
-            if attempt:
-                raise ValueError("模型返回的归因格式或指标覆盖不符合要求") from None
-            prompt += f"\n上次输出未通过校验：{exc}。请按上述字段约束重新输出完整 JSON。"
+            reply = request_judgment(evidence, key, model_id(), prompt)
+        except IncompleteModelReply as exc:
+            reason = str(exc)
+        else:
+            try:
+                issues = assemble(json.loads(reply), payload["failed_metrics"])
+            except json.JSONDecodeError as exc:
+                reason = f"模型返回的 JSON 无法解析（第 {exc.lineno} 行，第 {exc.colno} 列）"
+            except KeyError as exc:
+                reason = f"归因结果缺少字段 {exc.args[0]}"
+            except TypeError:
+                reason = "归因结果的字段类型不符合要求"
+            except ValueError as exc:
+                reason = str(exc)
+            else:
+                accept_reply()
+                return issues
+        if attempt:
+            raise ValueError(f"自动重试 1 次后归因仍失败：{reason}")
+        prompt += f"\n上次输出未通过校验：{reason}。请精简原因描述，按上述字段约束重新输出完整 JSON。"
 
 
 DIAGNOSIS_VALIDATORS = validator_version(assemble, STAGES, diagnose, request_judgment)

@@ -47,6 +47,7 @@ th[aria-sort="ascending"] .sort-arrows::after,th[aria-sort="descending"] .sort-a
 .batch-primary.card-delete{background:#963e35;border-color:#963e35}
 .batch-primary.card-delete:hover{background:#782f29}
 .diagnosis-pass{color:var(--teal);font-weight:600}
+.diagnosis-error{margin:4px 0;color:#963e35;white-space:normal;overflow-wrap:anywhere}
 .diagnosis-stage{background:transparent;border:0;padding:4px 0;color:#963e35;font:inherit;font-weight:600;white-space:normal;text-underline-offset:3px}
 .diagnosis-stage:hover,.diagnosis-stage:focus-visible{color:#782f29;text-decoration:underline}
 .batch-secondary{color:var(--teal);background:white;border:1px solid var(--line)}
@@ -363,7 +364,14 @@ function diagnosisCell(tr,row,info){
   }
   if(scores.every(v=>v.state==='done'&&v.score===1)){target.append(el('span','全部通过','diagnosis-pass'));return}
   if(!scores.some(v=>v.state==='done'&&v.score===0)){target.textContent='无独立零分';return}
-  if(info.source_changed&&row.diagnosis?.state!=='done'){target.textContent='需新建评测轮次';return}
+  const errorNote=el('p',null,'diagnosis-error');
+  function showError(){
+    const d=row.diagnosis;
+    errorNote.textContent=d?.state==='error'?(d.error||'本次归因未记录失败原因。'):'';
+    errorNote.hidden=!errorNote.textContent;
+  }
+  target.append(errorNote);
+  if(info.source_changed&&row.diagnosis?.state!=='done'){showError();target.append('需新建评测轮次');return}
   const btn=button('',async()=>{
       btn.disabled=true;
       try{
@@ -395,6 +403,7 @@ function diagnosisCell(tr,row,info){
   btn.setAttribute('aria-haspopup','dialog');
   function updateLabel(){
     const d=row.diagnosis;
+    showError();
     btn.className=d?.state==='done'?'diagnosis-stage':'batch-primary';
     if(d?.state==='done'){
       const stages=[...new Set(orderedStages(d.issues).map(issue=>issue.stage))];

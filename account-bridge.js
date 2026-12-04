@@ -16,7 +16,9 @@ function accountError(code) {
   if (['MODEL_UNSUPPORTED', 'CLIENT_UPGRADE_REQUIRED', 'UNKNOWN_MODEL'].includes(code))
     return [409, '当前 DSH 账户无法使用所需的 Flash 模型，请检查账户模型列表或更新 DSH。']
   if (code === 'NO_ADAPTER') return [409, '请在 DSH 启用 DeepSeek 账户模型服务。']
-  if (['SERVER', 'TRANSPORT', 'STREAM_CLOSED', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE'].includes(code))
+  if (code === 'STREAM_CLOSED') return [422, 'DSH 模型输出流提前关闭。']
+  if (code === 'EMPTY_RESPONSE') return [422, 'DSH 模型未返回文本结果。']
+  if (['SERVER', 'TRANSPORT', 'MALFORMED_RESPONSE'].includes(code))
     return [502, 'DSH 账户模型服务暂时不可用，请稍后重试。']
   return [400, 'DSH 账户模型调用失败，请检查 DSH 模型设置后重试。']
 }
@@ -61,7 +63,7 @@ export async function startAccountBridge(ctx) {
           evidence.role !== 'user' || typeof rubric.content !== 'string' || typeof evidence.content !== 'string')
         return send(400, { detail: '评分请求格式不正确。' })
       let text = ''
-      let complete = false
+      let finishReason
       for await (const chunk of llm.stream({
         provider, model, system: rubric.content, temperature: 0, signal,
         messages: [{ role: 'user', content: [{ type: 'text', text: evidence.content }] }],
@@ -72,10 +74,15 @@ export async function startAccountBridge(ctx) {
             const [status, detail] = accountError(chunk.reason.failure.code)
             return send(status, { detail })
           }
-          complete = chunk.reason.kind === 'stop'
+          finishReason = chunk.reason.kind
         }
       }
-      if (!complete || !text.trim()) return send(422, { detail: 'DSH 模型未返回完整评分结果。' })
+      if (finishReason !== 'stop') {
+        const detail = finishReason === 'length' ? 'DSH 模型达到输出长度上限，结果被截断。'
+          : `DSH 模型未正常结束输出（${finishReason || '缺少结束标记'}）。`
+        return send(422, { detail })
+      }
+      if (!text.trim()) return send(422, { detail: 'DSH 模型未返回文本结果。' })
       send(200, { model, choices: [{ finish_reason: 'stop', message: { content: text } }] })
     } catch (error) {
       const [status, detail] = accountError(error?.code)
