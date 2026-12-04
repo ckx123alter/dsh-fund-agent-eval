@@ -155,7 +155,6 @@ td.numeric { font-family: var(--mono); }
 .json-key { color: #a8d6ff; }.json-string { color: #a9debf; }.json-number { color: #eac090; }.json-literal { color: #d9b4ed; }
 .json-line.field-focus { background: #244c53; box-shadow: -3px 0 var(--signal); }
 .raw-dialog { width: min(1100px,calc(100vw - 32px)); max-height: 90vh; padding: 16px; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; overscroll-behavior: contain; }
-.full-step-toggle { display:inline-flex; align-items:center; gap:6px; padding:5px 2px; color:var(--teal); font-weight:600; }
 .raw-dialog::backdrop { background: #0b1727af; }
 .raw-dialog .raw-code { max-height: calc(90vh - 160px); }
 .dialog-header h3 { font-size: 17px; }.dialog-header button { flex: none; width: 36px; height: 36px; padding: 0; color: var(--teal); font: 24px/1 system-ui,sans-serif; }
@@ -334,13 +333,7 @@ tbody tr:hover, .step-title:hover, .step-title[aria-expanded=true] { background:
           </div>
           <transition name="trace-fold">
           <div v-if="opened.has(i)" class="detail-fold"><div class="fold-content"><div class="step-body">
-            <raw-view v-if="step.raw_call?.request" title="实际请求" :text="rawText(step.raw_call.request)" @enlarge="showRaw"></raw-view>
-            <raw-view v-if="step.raw_call?.response" title="实际返回" :text="rawText(step.raw_call.response)" @enlarge="showRaw"></raw-view>
-            <button v-if="hasRawCall(step)" class="full-step-toggle" type="button"
-                :aria-expanded="fullDetails.has(i)" @click="toggleFullDetails(i)">
-              <span aria-hidden="true">{{ fullDetails.has(i) ? '▾' : '▸' }}</span> 完整步骤详情
-            </button>
-            <raw-view v-if="!hasRawCall(step) || fullDetails.has(i)" title="步骤详情" :text="fmt(step)" :focus-path="focused?.index===i ? ['detail',...focused.path] : null" @enlarge="showRaw"></raw-view>
+            <raw-view title="步骤详情" :text="fmt(step)" :focus-path="focused?.index===i ? ['detail',...focused.path] : null" @enlarge="showRaw"></raw-view>
           </div></div></div>
           </transition>
           </div>
@@ -560,12 +553,6 @@ createApp({
       if (metric?.known !== true || !Number.isSafeInteger(metric.value) || metric.value < 0) return '—';
       return metric.value.toLocaleString('zh-CN');
     }
-    function rawText(part) {
-      if (typeof part.body === 'string') {
-        try { return fmt(JSON.parse(part.body)); } catch { return part.body; }
-      }
-      return fmt(part.body ?? part);
-    }
     function parseTrace(raw) {
         const r = obj(raw), result = obj(obj(r.response).result), s = obj(result.structuredContent);
         if (typeof r.query !== 'string' || !Array.isArray(s.steps))
@@ -659,19 +646,8 @@ createApp({
       if (collapsed.value.has(index)) collapsed.value.delete(index);
       else collapsed.value.add(index);
     }
-    const fullDetails = ref(new Set());
-    function hasRawCall(step) {
-      return Boolean(step.raw_call?.request || step.raw_call?.response);
-    }
-    function toggleFullDetails(index) {
-      if (fullDetails.value.has(index)) fullDetails.value.delete(index);
-      else fullDetails.value.add(index);
-    }
     function toggleStep(index) {
-      if (opened.value.has(index)) {
-        opened.value.delete(index);
-        fullDetails.value.delete(index);
-      }
+      if (opened.value.has(index)) opened.value.delete(index);
       else opened.value.add(index);
     }
     async function showRaw(data) {
@@ -697,7 +673,6 @@ createApp({
       }
       reveal(stepTree.value);
       opened.value.add(index);
-      if (path.length) fullDetails.value.add(index);
       focused.value = {index,path};
       clearTimeout(focusTimer);
       const target = focused.value;
@@ -851,7 +826,6 @@ createApp({
       clearTimeout(focusTimer);
       selected.value = index;
       opened.value.clear();
-      fullDetails.value.clear();
       collapsed.value.clear();
       focused.value = null;
       rawDialog.value?.close();
@@ -968,8 +942,8 @@ createApp({
     const blocks = computed(() => (current.value?.texts ?? []).flatMap(textBlocks));
 
     return {batchId,latestRun,isActiveRun,starting,startRun,traces, selected, opened, fileInput, filename, error, loading, current, collapsed, visibleSteps, toggleBranch, modelCallerIds,
-      dragging, pick, drop, choose, blocks, fmt, rounds, criteria, label, stageName, rawText, duration, tokenCount, querySource,
-      finalQuery, diffText, previousCriterion, focused, jumpStep, toggleStep, fullDetails, hasRawCall, toggleFullDetails, viewer, rawDialog, showRaw, closeBackdrop};
+      dragging, pick, drop, choose, blocks, fmt, rounds, criteria, label, stageName, duration, tokenCount, querySource,
+      finalQuery, diffText, previousCriterion, focused, jumpStep, toggleStep, viewer, rawDialog, showRaw, closeBackdrop};
   }
 }).mount('#app');
 </script>

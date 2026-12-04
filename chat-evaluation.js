@@ -35,12 +35,10 @@ export function chatEvaluation(service, sessionId, messageId, ctx, signal) {
     return result
   }
 
-  async function read(ref, view, question) {
-    const query = new URLSearchParams({ view })
-    if (question !== undefined) query.set('question', question)
+  async function readSelected(ref, endpoint, query) {
     if (ref?.kind === 'path') query.set('path_key', pathKey(ref))
     else if (ref) query.set('digest', ref.attachmentId.slice(7))
-    const lookup = () => request(session + '/result?' + query)
+    const lookup = () => request(session + '/' + endpoint + '?' + query)
     const result = await lookup()
     if (!result.needs_digest) return result
     // Older imports and files first seen through the panel have no path binding yet.
@@ -48,7 +46,21 @@ export function chatEvaluation(service, sessionId, messageId, ctx, signal) {
     query.set('digest', source.digest)
     return lookup()
   }
-  return { start, read }
+  function read(ref, view, question) {
+    const query = new URLSearchParams({ view })
+    if (question !== undefined) query.set('question', question)
+    return readSelected(ref, 'result', query)
+  }
+
+  function readCase(ref, { question, keywords, candidate, include_result }) {
+    const query = new URLSearchParams()
+    if (include_result !== undefined) query.set('include_result', include_result)
+    if (question !== undefined) query.set('question', question)
+    if (keywords !== undefined) query.set('keywords', keywords)
+    if (candidate !== undefined) query.set('candidate', candidate)
+    return readSelected(ref, 'case', query)
+  }
+  return { start, read, readCase }
 }
 
 function pathKey(ref) {

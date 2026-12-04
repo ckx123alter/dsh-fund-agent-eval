@@ -13,6 +13,7 @@
 .run-selector{display:inline-flex;align-items:center;flex:none;white-space:nowrap;font-size:14px;color:var(--muted)}
 .run-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%}
 .report-status:empty{display:none}
+.report-download{box-sizing:border-box;min-inline-size:calc(6em + 30px)}
 .recommendations summary{cursor:pointer;color:var(--ink)}
 .recommendations summary:focus-visible{outline:2px solid var(--teal);outline-offset:4px}
 .recommendations h2{display:inline;font-size:18px;margin-right:.6em}
@@ -700,17 +701,28 @@ function runSelector(runs,current){
   select.value=current;
   const status=el('span','','report-status');
   status.setAttribute('role','status');
-  const download=button('下载评测报告',async()=>{
-    if(select.value!==route[2])return;
+  const downloadLabel='下载评测报告';
+  let resetLabelTimer;
+  const download=button(downloadLabel,async()=>{
+    if(download.disabled||select.value!==route[2])return;
+    clearTimeout(resetLabelTimer);
+    download.removeAttribute('title');
+    download.textContent='正在下载…';
     download.disabled=true;select.disabled=true;
     download.setAttribute('aria-busy','true');status.textContent='';
     try{
       const path='/api/runs/'+encodeURIComponent(route[2])+'/report.docx';
-      await api(path,{method:'POST'});
-    }catch(err){status.textContent='下载失败：'+err.message}
+      const saved=await api(path,{method:'POST'});
+      download.title=saved.path;
+      download.textContent='已成功下载';
+      resetLabelTimer=setTimeout(()=>{download.textContent=downloadLabel},1000);
+    }catch(err){
+      download.textContent=downloadLabel;
+      status.textContent='下载失败：'+err.message;
+    }
     finally{download.removeAttribute('aria-busy');download.disabled=false;select.disabled=false}
-  },'batch-primary');
-  download.setAttribute('aria-label','下载评测报告');
+  },'batch-primary report-download');
+  download.setAttribute('aria-live','polite');
   const remove=button('删除本次结果',async()=>{
     const option=select.selectedOptions[0];
     if(!option||option.value!==route[2])return;
@@ -724,7 +736,11 @@ function runSelector(runs,current){
     }catch(err){content.inert=false;alertText(err.message)}
   },'batch-primary card-delete');
   remove.disabled=!select.value;
-  select.onchange=()=>{status.textContent='';switchRun(select,remove,download)};
+  select.onchange=()=>{
+    clearTimeout(resetLabelTimer);
+    download.textContent=downloadLabel;download.removeAttribute('title');
+    status.textContent='';switchRun(select,remove,download);
+  };
   return add(el('div',null,'run-actions'),add(el('label','评测时间：','run-selector'),select),download,remove,status);
 }
 function recommendationsPanel(recommendations,open=false){

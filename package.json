@@ -1,6 +1,6 @@
 {
   "name": "dsh-fund-agent-eval",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "基金问答 Agent 评测工作台，支持轨迹导入、六项指标评分和失败归因。",
   "keywords": [
     "dsh-plugin",
@@ -19,6 +19,7 @@
   "files": [
     "account-bridge.js",
     "chat-evaluation.js",
+    "chat-summary.js",
     "chat-tools.js",
     "attachment-context.js",
     "trace-source.js",

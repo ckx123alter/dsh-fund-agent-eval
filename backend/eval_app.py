@@ -1,13 +1,15 @@
 """基金问答 Agent 本地评测服务。"""
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
-from typing import Literal
+from typing import Annotated, Literal
 import asyncio
 import json
 import logging
 import multiprocessing
+import re
 import run_service
 import case_results
+import case_search
 import chat_runs
 import run_results
 
@@ -354,7 +356,7 @@ def download_word_report(run: str):
     try:
         path = save_report(filename, contents)
     except OSError as exc:
-        raise HTTPException(500, "报告未保存，请检查下载目录的写入权限和可用空间") from exc
+        raise HTTPException(500, f"报告未保存：{exc.strerror or str(exc)}") from exc
     return {"path": str(path)}
 
 
@@ -425,6 +427,23 @@ async def upload_attachment(digest: str, request: Request):
 @app.post("/api/chat/{session}/start")
 def chat_start(session: str, values: ChatStart):
     return run_command(chat_runs.start, session, values.digest, values.request_id, values.rerun, values.path_key)
+
+
+@app.get("/api/chat/{session}/case")
+def chat_case(session: str, question: Annotated[int | None, Query(ge=1-2**53, le=2**53-1)] = None,
+              keywords: str | None = None,
+              candidate: str | None = None, include_result: bool | None = None,
+              digest: str | None = None, path_key: str | None = None):
+    if sum(value is not None for value in (question, keywords, candidate)) != 1:
+        raise HTTPException(422, "请提供题号、关键词或已确认的候选项中的一项。")
+    if keywords is not None and (not keywords.strip() or len(keywords) > 256):
+        raise HTTPException(422, "请提供 1 至 256 个字符的找题关键词。")
+    if candidate is not None and not re.fullmatch(r"[0-9a-f]{32}:-?[0-9]{1,16}:(?:result|find)", candidate):
+        raise HTTPException(422, "候选项无效，请重新找题。")
+    reader = partial(case_search.lookup_case, question=question, keywords=keywords,
+                     candidate=candidate, include_result=include_result)
+    with evaluation_errors():
+        return chat_runs.read_selected(session, reader, digest=digest, path_key=path_key)
 
 
 @app.get("/api/chat/{session}/result")
