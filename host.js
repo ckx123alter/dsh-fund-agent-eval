@@ -6,7 +6,7 @@ import { createLauncher } from './launcher.js'
 import { startAccountBridge } from './account-bridge.js'
 
 export default class FundAgentEval extends TypertRemoteService {
-  static inject = ['tools', 'attachments', 'systemPrompt']
+  static inject = ['tools', 'attachments', 'systemPrompt', 'fs', 'workingDirectory']
 
   constructor(ctx) {
     super(ctx, 'fundAgentEval')
@@ -19,7 +19,7 @@ export default class FundAgentEval extends TypertRemoteService {
       text: ({ agent }) => agent ? waiting.hint(agent.session) : '',
     })
     const ensureService = async () => this.launcher.ensureService(await this.bridgeEnv())
-    for (const tool of chatTools(defineTool, ensureService, () => ctx.attachments, waiting)) {
+    for (const tool of chatTools(defineTool, ensureService, ctx, waiting)) {
       ctx.tools.register(tool)
     }
     ctx.effect(() => async () => {

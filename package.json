@@ -20,6 +20,7 @@
     "account-bridge.js",
     "chat-tools.js",
     "attachment-context.js",
+    "trace-source.js",
     "host.js",
     "client.js",
     "launcher.js",
