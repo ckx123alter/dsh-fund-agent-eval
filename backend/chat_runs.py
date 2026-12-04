@@ -61,7 +61,36 @@ def find_run(session, digest=None):
         return lookup(con, session, digest)
 
 
-def read_selected(session, reader, *, digest=None, path_key=None):
+def lookup_by_filename(con, filename, run_choice):
+    rows = con.execute("""SELECT b.id AS batch, b.name AS file, b.created AS imported, b.n AS questions,
+                                 r.id AS run, r.created AS evaluated, r.state
+                          FROM batches b LEFT JOIN runs r ON r.batch=b.id
+                          WHERE b.name = ? COLLATE NOCASE
+                          ORDER BY b.created DESC, b.id, r.created DESC, r.id""", (filename,))
+    options = []
+    for row in rows:
+        option = dict(row)
+        option["run_choice"] = f"{row['batch']}:{row['run'] or 'none'}"
+        options.append(option)
+    if run_choice is not None:
+        options = [item for item in options if item["run_choice"] == run_choice]
+        if not options:
+            raise MissingRecord("这项选择已失效，请用原文件名重新查询。")
+    if not options:
+        raise MissingRecord("工作台没有与此文件名匹配的批次，请核对完整文件名和扩展名。")
+    if len(options) > 1:
+        for number, option in enumerate(options, 1):
+            option["choice"] = number
+        return {"status": "choose_run", "candidates": options,
+                "message": "有同名批次或多轮评测。按候选序号列出导入时间、评测时间、题数和状态，"
+                           "未评测的批次请标明。等用户选择后，带上原文件名、run_choice 和原问题再查。"}
+    selected = options[0]
+    if selected["run"] is None:
+        raise MissingRecord("该批次已导入工作台，但还没有评测轮次。")
+    return selected
+
+
+def read_selected(session, reader, *, digest=None, path_key=None, filename=None, run_choice=None):
     """Read a consistent report; only a successful explicit lookup changes the next follow-up."""
     with db() as con:
         con.execute("BEGIN")
@@ -72,12 +101,17 @@ def read_selected(session, reader, *, digest=None, path_key=None):
             if not binding:
                 return {"needs_digest": True}
             batch = binding["batch"]
-        selected = lookup(con, session, digest, batch)
+        if filename is not None:
+            selected = lookup_by_filename(con, filename, run_choice)
+            if selected.get("status") == "choose_run":
+                return selected
+        else:
+            selected = lookup(con, session, digest, batch)
         if not selected:
             raise MissingRecord("没有找到对应的评测轮次，请先评测这份轨迹。")
         payload = reader(con, selected["run"])
 
-    if digest or path_key:
+    if digest or path_key or filename is not None:
         # Large summaries run under a read snapshot, without holding the worker's write lock.
         with db() as con:
             con.execute("BEGIN IMMEDIATE")

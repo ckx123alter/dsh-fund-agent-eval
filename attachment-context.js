@@ -60,6 +60,17 @@ export function selectAttachment(messages, selector, required) {
   return { status: 'choose_attachment', message: '有多份轨迹，请让用户选择一份。', files: unique.map(ref => ({ name: ref.name, id: ref.attachmentId ?? ref.id })) }
 }
 
+export function selectCaseSource(messages, selector) {
+  // A plain name refers to saved results. An explicit reference in this turn
+  // still identifies the original file even when other batches share its name.
+  if (selector && !selector.startsWith('@') && /^[^/\\\x00-\x1f]+\.(?:jsonl|ndjson)$/i.test(selector)) {
+    const current = selectAttachment(messages.slice(-1), selector, false)
+    if (current.status !== 'awaiting_attachment') return current
+    return { ref: { kind: 'saved', name: selector } }
+  }
+  return selectAttachment(messages, selector, false)
+}
+
 export function attachmentWaitState() {
   const pending = new WeakMap()
   return {

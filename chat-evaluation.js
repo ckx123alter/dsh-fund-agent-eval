@@ -36,7 +36,8 @@ export function chatEvaluation(service, sessionId, messageId, ctx, signal) {
   }
 
   async function readSelected(ref, endpoint, query) {
-    if (ref?.kind === 'path') query.set('path_key', pathKey(ref))
+    if (ref?.kind === 'saved') query.set('filename', ref.name)
+    else if (ref?.kind === 'path') query.set('path_key', pathKey(ref))
     else if (ref) query.set('digest', ref.attachmentId.slice(7))
     const lookup = () => request(session + '/' + endpoint + '?' + query)
     const result = await lookup()
@@ -52,12 +53,13 @@ export function chatEvaluation(service, sessionId, messageId, ctx, signal) {
     return readSelected(ref, 'result', query)
   }
 
-  function readCase(ref, { question, keywords, candidate, include_result }) {
+  function readCase(ref, { question, keywords, candidate, include_result, run_choice }) {
     const query = new URLSearchParams()
     if (include_result !== undefined) query.set('include_result', include_result)
     if (question !== undefined) query.set('question', question)
     if (keywords !== undefined) query.set('keywords', keywords)
     if (candidate !== undefined) query.set('candidate', candidate)
+    if (run_choice !== undefined) query.set('run_choice', run_choice)
     return readSelected(ref, 'case', query)
   }
   return { start, read, readCase }

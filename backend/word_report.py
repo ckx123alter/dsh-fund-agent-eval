@@ -230,10 +230,10 @@ def build_report(run):
     if pending:
         note += f"另有 {pending} 道题待归因。"
     doc.add_paragraph(note)
+    write_recommendations(doc, stats["recommendations"])
     saved_issues = {case["id"]: json.loads(d["issues"] or "[]") for case in cases
                     if (d := diagnoses.get(case["id"])) and d["state"] == "done"}
     write_details(doc, cases, ratings, diagnoses, saved_issues)
-    write_recommendations(doc, stats["recommendations"])
     output = BytesIO()
     doc.save(output)
     trace_name = re.sub(r"\.jsonl\Z", "", info["filename"], flags=re.IGNORECASE)

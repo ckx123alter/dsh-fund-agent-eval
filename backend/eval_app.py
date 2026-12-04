@@ -433,7 +433,13 @@ def chat_start(session: str, values: ChatStart):
 def chat_case(session: str, question: Annotated[int | None, Query(ge=1-2**53, le=2**53-1)] = None,
               keywords: str | None = None,
               candidate: str | None = None, include_result: bool | None = None,
-              digest: str | None = None, path_key: str | None = None):
+              digest: str | None = None, path_key: str | None = None,
+              filename: str | None = None, run_choice: str | None = None):
+    if filename is not None and (digest is not None or path_key is not None
+                                 or not filename.strip() or re.search(r"[/\\\x00-\x1f]", filename)):
+        raise HTTPException(422, "按文件名查询时请只提供工作台里显示的完整文件名。")
+    if run_choice is not None and filename is None:
+        raise HTTPException(422, "确认历史评测时请同时提供原文件名。")
     if sum(value is not None for value in (question, keywords, candidate)) != 1:
         raise HTTPException(422, "请提供题号、关键词或已确认的候选项中的一项。")
     if keywords is not None and (not keywords.strip() or len(keywords) > 256):
@@ -443,7 +449,8 @@ def chat_case(session: str, question: Annotated[int | None, Query(ge=1-2**53, le
     reader = partial(case_search.lookup_case, question=question, keywords=keywords,
                      candidate=candidate, include_result=include_result)
     with evaluation_errors():
-        return chat_runs.read_selected(session, reader, digest=digest, path_key=path_key)
+        return chat_runs.read_selected(session, reader, digest=digest, path_key=path_key,
+                                       filename=filename, run_choice=run_choice)
 
 
 @app.get("/api/chat/{session}/result")

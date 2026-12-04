@@ -14,13 +14,11 @@
 .run-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%}
 .report-status:empty{display:none}
 .report-download{box-sizing:border-box;min-inline-size:calc(6em + 30px)}
-.recommendations summary{cursor:pointer;color:var(--ink)}
-.recommendations summary:focus-visible{outline:2px solid var(--teal);outline-offset:4px}
 .recommendations h2{display:inline;font-size:18px;margin-right:.6em}
 .recommendations h3{margin:18px 0 8px}
 .recommendations article{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
 .recommendations h4{font-size:15px;margin:0}
-.recommendations article p,.recommendations details>p{margin-top:6px;line-height:1.6}
+.recommendations article p,.recommendations>p{margin-top:6px;line-height:1.6}
 .report-status:not(:empty){flex-basis:100%;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 @media(max-width:430px){.run-actions .run-selector{flex-direction:column;align-items:flex-start;min-width:0;flex:0 1 auto}.run-actions{align-items:flex-end}}
 @media(max-width:650px){.result-heading{flex-direction:column;align-items:flex-start;gap:8px}.result-heading h1{max-width:100%}}
@@ -572,7 +570,7 @@ async function refreshAttribution(info){
     target.replaceWith(attributionPanel(summary.overview.attribution));
     $('score-summary')?.replaceWith(summaryPanel(summary,{...info,state:summary.state}));
     const previous=$('recommendations');
-    if(previous)previous.replaceWith(recommendationsPanel(summary.recommendations,previous.querySelector('details').open));
+    if(previous)previous.replaceWith(recommendationsPanel(summary.recommendations));
   }
 }
 // 已打开的工作台可能仍连接着返回旧口径文案的服务。
@@ -743,18 +741,16 @@ function runSelector(runs,current){
   };
   return add(el('div',null,'run-actions'),add(el('label','评测时间：','run-selector'),select),download,remove,status);
 }
-function recommendationsPanel(recommendations,open=false){
+function recommendationsPanel(recommendations){
   const panel=el('section',null,'panel recommendations');
   panel.id='recommendations';
-  const details=el('details');
-  details.open=open;
-  const heading=add(el('summary'),el('h2','优化建议'));
-  add(panel,add(details,heading));
+  const heading=add(el('div'),el('h2','优化建议'));
+  panel.append(heading);
   const {groups,unresolved,unclassified}=recommendations;
   const count=groups.reduce((total,group)=>total+group.actions.length,0);
   add(heading,el('span',count+' 项'+(unclassified.length?' · '+unclassified.length+' 条待归类':'')+(unresolved.length?' · '+unresolved.length+' 道题待核':''),'dim'));
   for(const {stage,actions} of groups){
-    add(details,el('h3',stage));
+    add(panel,el('h3',stage));
     for(const action of actions){
       const questions=action.questions;
       const item=add(el('article'),el('h4',action.title),
@@ -763,17 +759,17 @@ function recommendationsPanel(recommendations,open=false){
       for(const [label,text] of [['建议改动',action.change],['回归验证',action.check]]){
         add(item,add(el('p'),el('strong',label+'　'),text));
       }
-      add(details,item);
+      add(panel,item);
     }
   }
   if(unclassified.length){
-    add(details,el('h3','待归类'));
-    for(const item of unclassified)add(details,el('p','第 '+item.question+' 题 · '+item.stage+'：'+item.reason));
+    add(panel,el('h3','待归类'));
+    for(const item of unclassified)add(panel,el('p','第 '+item.question+' 题 · '+item.stage+'：'+item.reason));
   }
   if(unresolved.length){
-    add(details,el('h3','待核'),el('p','待核题号：'+unresolved.join('、')+'。先按逐题归因中记录的证据缺口补齐轨迹，再确定改动位置。'));
+    add(panel,el('h3','待核'),el('p','待核题号：'+unresolved.join('、')+'。先按逐题归因中记录的证据缺口补齐轨迹，再确定改动位置。'));
   }else if(!count&&!unclassified.length){
-    add(details,el('p','本轮暂无可用于提出优化建议的失败归因。','dim'));
+    add(panel,el('p','本轮暂无可用于提出优化建议的失败归因。','dim'));
   }
   return panel;
 }
@@ -781,7 +777,7 @@ async function resultSections(info,search){
   const [summary,results]=await Promise.all([api('/api/runs/'+info.id+'/summary'),resultPanel(info,search)]);
   const overview=add(el('div',null,'result-overview'),
     passPanel(summary.overview.all_pass),attributionPanel(summary.overview.attribution));
-  return [overview,summaryPanel(summary,info),results,recommendationsPanel(summary.recommendations)];
+  return [overview,summaryPanel(summary,info),recommendationsPanel(summary.recommendations),results];
 }
 let switchRequest=0;
 async function switchRun(select,remove,download){
