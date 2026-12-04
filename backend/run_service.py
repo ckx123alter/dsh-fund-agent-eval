@@ -3,6 +3,8 @@ import uuid
 from typing import NamedTuple
 
 from eval_store import MODEL, SOURCE_CHANGED, require_record, api_key, db, now, run_model, score_versions, source_id, version
+import diagnosis_history
+from failure_diagnosis import DIAGNOSIS_VERSION, RULES_CHANGED
 from eval_worker import SCORER_VERSION
 from llm_client import AccountError, account_call
 
@@ -75,9 +77,9 @@ def enqueue_run(con, batch, request_id, model, retry_of=None, incremental=False)
     if SCORER_VERSION != version():
         raise RunConflict("评测代码已更新，请重启工作台。")
     rid = uuid.uuid4().hex
-    con.execute("""INSERT INTO runs(id,batch,request,state,created,model,version,retry_of,incremental,source_id)
-                   VALUES(?,?,?,'queued',?,?,?,?,?,?)""",
-                (rid,batch,request_id or uuid.uuid4().hex,now(),model,SCORER_VERSION,retry_of,int(incremental),source_id()))
+    con.execute("""INSERT INTO runs(id,batch,request,state,created,model,version,retry_of,incremental,source_id,diagnosis_version)
+                   VALUES(?,?,?,'queued',?,?,?,?,?,?,?)""",
+                (rid,batch,request_id or uuid.uuid4().hex,now(),model,SCORER_VERSION,retry_of,int(incremental),source_id(),DIAGNOSIS_VERSION))
     return {"id":rid}
 
 
@@ -126,12 +128,34 @@ def queue_diagnoses(con, catalog, run):
     if failed or (info["state"]=="failed" and info["diagnosis_only"]):
         if info["source_id"] != source_id() or info["model"] != prepare_run_model(con, catalog):
             raise RunConflict(SOURCE_CHANGED)
+        if diagnosis_history.rules_changed(con, run, DIAGNOSIS_VERSION):
+            raise RunConflict(RULES_CHANGED)
         if info["state"] == "failed":
             con.execute("""UPDATE diagnoses SET state='queued',claim=NULL,started=NULL WHERE run=?
                            AND state='running' AND claim LIKE 'batch:%'""",(run,))
         con.execute("UPDATE diagnoses SET state='queued',error='',claim=NULL,started=NULL WHERE run=? AND state='error'",(run,))
         con.execute("UPDATE runs SET state='queued',finished=NULL,error=NULL,diagnosis_only=1 WHERE id=?",(run,))
     return {"id":run}
+
+
+def rebuild_attribution(run):
+    return queue_action(queue_rebuild, run)
+
+
+def queue_rebuild(con, catalog, run):
+    info = require_record(con, "SELECT batch FROM runs WHERE id=?", (run,))
+    model = prepare_run_model(con, catalog)
+    request = diagnosis_history.rebuild_request(run, DIAGNOSIS_VERSION, source_id(), model)
+    existing = con.execute("SELECT id FROM runs WHERE batch=? AND request=?", (info["batch"],request)).fetchone()
+    if existing:
+        return {"id": existing["id"]}
+    if con.execute("SELECT 1 FROM runs WHERE batch=? AND state IN ('queued','running')", (info["batch"],)).fetchone():
+        raise RunConflict("请等同批次评测结束后再重新归因。")
+    if not con.execute(diagnosis_history.ELIGIBLE, (run,)).fetchone():
+        raise RunConflict("本轮没有已完成评分的独立失分题。")
+    result = enqueue_run(con, info["batch"], request, model)
+    diagnosis_history.copy_scores(con, run, result["id"], DIAGNOSIS_VERSION)
+    return result
 
 
 def queue_failed_scores(con, catalog, run):

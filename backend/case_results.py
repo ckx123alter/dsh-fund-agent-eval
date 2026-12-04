@@ -9,7 +9,7 @@ def add_evaluations(con, run, rows):
         for r in con.execute(f"SELECT * FROM scores WHERE run=? AND q IN ({params})",(run,*rows)):
             rows[r["q"]]["scores"][r["metric"]] = {**dict(r),"steps":json.loads(r["steps"] or "[]")}
         for r in con.execute(f"SELECT * FROM diagnoses WHERE run=? AND q IN ({params})",(run,*rows)):
-            rows[r["q"]]["diagnosis"] = {"state":r["state"],"issues":json.loads(r["issues"]),"error":r["error"],"source_run":r["source_run"]}
+            rows[r["q"]]["diagnosis"] = {"state":r["state"],"issues":json.loads(r["issues"]),"error":r["error"],"source_run":r["source_run"],"version":r["version"]}
 
 
 def read_case_result(con, run, question):

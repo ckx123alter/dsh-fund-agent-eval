@@ -6,7 +6,7 @@ import os
 import sqlite3
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -264,6 +264,8 @@ def request_judgment(payload, key, model, rubric):
             if not isinstance(content, str) or not content.strip():
                 raise IncompleteModelReply("模型未返回文本结果")
             return content
+        except (json.JSONDecodeError, UnicodeDecodeError, IncompleteRead) as exc:
+            raise IncompleteModelReply("模型响应正文为空、不完整或无法解析") from exc
         except AccountError as exc:
             if exc.code == 422:
                 raise IncompleteModelReply(str(exc)) from exc

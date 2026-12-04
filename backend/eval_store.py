@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from local_settings import transform
 
+import diagnosis_history
+from recommendations import build_recommendations
 from project_paths import BACKEND_DIR, FRONTEND_DIR
 
 DATA = Path(os.environ.get("FUND_EVAL_DATA") or Path(os.environ["LOCALAPPDATA"]) / "dsh-fund-agent-eval" / "data")
@@ -165,6 +167,7 @@ def initialize():
         CREATE INDEX IF NOT EXISTS response_lookup ON judge_responses(q,signature);
         """)
         con.execute("BEGIN IMMEDIATE")
+        diagnosis_history.migrate(con)
         run_columns = {c["name"] for c in con.execute("PRAGMA table_info(runs)")}
         if "source_id" not in run_columns:
             con.execute("ALTER TABLE runs ADD COLUMN source_id TEXT")
@@ -340,7 +343,7 @@ def raw_case(row):
 
 def version():
     h = hashlib.sha256(MODEL.encode("utf-8"))
-    modules = ("end_to_end_joint", "trace_joint", "bank_evidence", "eval_worker", "llm_client", "failure_diagnosis")
+    modules = ("end_to_end_joint", "trace_joint", "bank_evidence", "eval_worker", "llm_client")
     for module in modules:
         h.update((BACKEND_DIR / (module + ".py")).read_bytes())
     h.update((BACKEND_DIR.parent / "account-bridge.js").read_bytes())
@@ -365,7 +368,7 @@ def warn_baseline_versions(con, run):
         print(f"提示：基线未确认使用统一评测版本：{detail}。", file=sys.stderr)
 
 
-def run_overview(cases, scores, diagnoses):
+def run_overview(cases, scores, saved_issues):
     by_question = defaultdict(dict)
     for score in scores:
         if score["metric"] in METRICS:
@@ -393,9 +396,9 @@ def run_overview(cases, scores, diagnoses):
 
     stages = Counter()
     diagnosed = 0
-    for diagnosis in diagnoses:
-        if diagnosis["q"] in eligible:
-            question_stages = {issue["stage"] for issue in json.loads(diagnosis["issues"] or "[]")}
+    for question, issues in saved_issues.items():
+        if question in eligible:
+            question_stages = {issue["stage"] for issue in issues}
             stages.update(question_stages)
             diagnosed += bool(question_stages)
 
@@ -431,6 +434,8 @@ def run_summary(run, cases, scores, diagnoses=()):
     ok = sum(c["status"] == "ok" for c in cases)
     rows.append(dict(group="执行轨迹评测",name="服务业务完成率（辅助指标）",num=ok,den=n,value=ok/n if n else None,
                      unit="%",definition='business_status = "ok" 题数 / 本批总题数'))
+    saved_issues = {d["q"]: json.loads(d["issues"] or "[]") for d in diagnoses}
     return {"complete": run["state"]=="complete", "rows":rows,
-            "overview": run_overview(cases, scores, diagnoses)}
+            "overview": run_overview(cases, scores, saved_issues),
+            "recommendations": build_recommendations(saved_issues)}
 

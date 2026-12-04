@@ -1,4 +1,6 @@
 """Read-only evaluation reports shared by the workbench and DSH tools."""
+import diagnosis_history
+from failure_diagnosis import DIAGNOSIS_VERSION
 from eval_store import METRICS, db, require_record, run_model, run_summary, score_versions, source_id
 from run_service import requires_new_run
 
@@ -18,7 +20,8 @@ def progress(con, run):
         counts[key][state] = amount
     done = con.execute("""SELECT COUNT(*) FROM (SELECT q FROM scores WHERE run=? AND state IN ('done','skipped')
                          GROUP BY q HAVING COUNT(*)=?)""", (run, len(METRICS))).fetchone()[0]
-    return {**info, "finished_cases": done, "counts": counts, "metrics": METRICS,
+    return {**info, "diagnosis_rules_changed": diagnosis_history.rules_changed(con, run, DIAGNOSIS_VERSION),
+            "finished_cases": done, "counts": counts, "metrics": METRICS,
             "source_changed": info["source_id"] != source_id() or info["model"] != run_model()}
 
 
@@ -30,6 +33,7 @@ def summary(con, run):
     versions = score_versions(con, run)
     errors = con.execute("SELECT COUNT(*) FROM diagnoses WHERE run=? AND state='error'", (run,)).fetchone()[0]
     return {**run_summary(info, cases, scores, diagnoses), "score_versions": versions, "state": info["state"],
+            "diagnosis_rules_changed": diagnosis_history.rules_changed(con, run, DIAGNOSIS_VERSION),
             "diagnosis_errors": errors, "requires_new_run": requires_new_run(info, versions)}
 
 

@@ -398,6 +398,11 @@ def retry_diagnoses(run:str):
     return run_command(run_service.retry_attribution, run)
 
 
+@app.post("/api/runs/{run}/rebuild-diagnoses",status_code=202)
+def rebuild_diagnoses(run:str):
+    return run_command(run_service.rebuild_attribution, run)
+
+
 @app.post("/api/runs/{run}/retry-failed",status_code=202)
 def retry(run:str):
     return run_command(run_service.retry_failed, run)

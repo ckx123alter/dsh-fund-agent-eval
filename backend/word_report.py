@@ -33,7 +33,7 @@ def read_report(run):
         cases = con.execute("SELECT id,question,elapsed,tokens,status FROM cases WHERE batch=? ORDER BY id",
                             (info["batch"],)).fetchall()
         scores = con.execute("SELECT q,metric,state,score,reason FROM scores WHERE run=?", (run,)).fetchall()
-        diagnoses = con.execute("SELECT q,state,issues,error FROM diagnoses WHERE run=?", (run,)).fetchall()
+        diagnoses = con.execute("SELECT q,state,issues,error,version FROM diagnoses WHERE run=?", (run,)).fetchall()
     stats = run_summary(info, cases, scores, [d for d in diagnoses if d["state"] == "done"])
     ratings = defaultdict(dict)
     for score in scores:
@@ -53,8 +53,40 @@ def score_text(score):
     return {"error": "调用失败", "blocked": "受阻"}.get(score["state"], "待处理")
 
 
-def write_details(doc, cases, ratings, diagnoses):
-    saved_issues = {q: json.loads(d["issues"] or "[]") for q, d in diagnoses.items() if d["state"] == "done"}
+def write_recommendations(doc, recommendations):
+    groups = recommendations["groups"]
+    unresolved = recommendations["unresolved"]
+    heading = doc.add_heading("优化建议", 1)
+    if groups:
+        heading.paragraph_format.page_break_before = True
+        doc.add_paragraph("各环节内按涉及题数从多到少排列。同一题在同一项建议中只计一次。")
+    for group in groups:
+        doc.add_heading(group["stage"], 2)
+        for action in group["actions"]:
+            doc.add_heading(action["title"], 3)
+            doc.add_paragraph("问题类型：" + action["issue_type"] if action["issue_type"] else "历史归因 · 按理由匹配")
+            questions = action["questions"]
+            ids = "、".join(str(q) for q in questions)
+            p = doc.add_paragraph(f"涉及 {len(questions)} 道题（题号 {ids}）")
+            p.paragraph_format.keep_with_next = True
+            for label, text in (("建议改动", action["change"]), ("回归验证", action["check"])):
+                p = doc.add_paragraph()
+                p.paragraph_format.keep_with_next = label == "建议改动"
+                p.add_run(label + "　").bold = True
+                p.add_run(text)
+    if recommendations["unclassified"]:
+        doc.add_heading("待归类", 2)
+        for item in recommendations["unclassified"]:
+            doc.add_paragraph(clean(f"第 {item['question']} 题 · {item['stage']}：{item['reason']}"))
+    if unresolved:
+        doc.add_heading("待核", 2)
+        ids = "、".join(str(q) for q in unresolved)
+        doc.add_paragraph(f"待核题号：{ids}。先按逐题归因中记录的证据缺口补齐轨迹，再确定改动位置。")
+    elif not groups and not recommendations["unclassified"]:
+        doc.add_paragraph("本轮暂无可用于提出优化建议的失败归因。")
+
+
+def write_details(doc, cases, ratings, diagnoses, saved_issues):
     bookmarks = {c["id"]: i for i, c in enumerate(cases, 1) if saved_issues.get(c["id"])}
     section = doc.add_section(WD_SECTION.NEW_PAGE)
     section.orientation = WD_ORIENT.LANDSCAPE
@@ -111,6 +143,8 @@ def write_details(doc, cases, ratings, diagnoses):
         listed += 1
         heading = doc.add_heading(f"第 {q} 题　{clean(case['question'])}", 2)
         if issues:
+            revision = diagnosis["version"]
+            doc.add_paragraph("归因规则版本：" + (revision or "历史记录未注明"))
             bookmark = bookmarks[q]
             start = OxmlElement("w:bookmarkStart")
             start.set(qn("w:id"), str(bookmark))
@@ -126,6 +160,8 @@ def write_details(doc, cases, ratings, diagnoses):
             p = doc.add_paragraph()
             p.paragraph_format.keep_with_next = True
             p.add_run(clean(issue["stage"]) + "　").bold = True
+            if issue.get("issue_type"):
+                p.add_run(clean(issue["issue_type"]) + "　").bold = True
             p.add_run(clean(issue["reason"]))
             metrics = [METRICS.get(m, m) for m in issue.get("affected_metrics", [])]
             steps = "、".join(str(s) for s in issue.get("steps", []))
@@ -143,7 +179,7 @@ def build_report(run):
     section.top_margin = section.bottom_margin = Inches(0.8)
     normal = doc.styles["Normal"].paragraph_format
     normal.space_after, normal.line_spacing = Pt(4), 1.05
-    for key, size in [("Normal", 11), ("Title", 20), ("Heading 1", 15), ("Heading 2", 12)]:
+    for key, size in [("Normal", 11), ("Title", 20), ("Heading 1", 15), ("Heading 2", 12), ("Heading 3", 11)]:
         style = doc.styles[key]
         style.font.name = "Times New Roman"
         style.font.size = Pt(size)
@@ -162,6 +198,8 @@ def build_report(run):
     doc.add_heading(doc.core_properties.title, 0)
     doc.add_paragraph(clean(info["filename"]))
     doc.add_paragraph(f"评测时间　{stamp:%Y-%m-%d %H:%M:%S %z}　　模型　{clean(info['model'])}")
+    if info["attribution_parent"]:
+        doc.add_paragraph("本轮沿用来源轮次的六项评分，仅重新生成失分题归因。")
     doc.add_heading("评测概览", 1)
     passed = stats["overview"]["all_pass"]
     rate = f"{passed['passed'] / passed['total']:.1%}" if passed["total"] else "无可统计题目"
@@ -192,7 +230,10 @@ def build_report(run):
     if pending:
         note += f"另有 {pending} 道题待归因。"
     doc.add_paragraph(note)
-    write_details(doc, cases, ratings, diagnoses)
+    saved_issues = {case["id"]: json.loads(d["issues"] or "[]") for case in cases
+                    if (d := diagnoses.get(case["id"])) and d["state"] == "done"}
+    write_details(doc, cases, ratings, diagnoses, saved_issues)
+    write_recommendations(doc, stats["recommendations"])
     output = BytesIO()
     doc.save(output)
     trace_name = re.sub(r"\.jsonl\Z", "", info["filename"], flags=re.IGNORECASE)

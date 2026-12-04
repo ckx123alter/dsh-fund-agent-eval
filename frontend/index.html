@@ -13,6 +13,13 @@
 .run-selector{display:inline-flex;align-items:center;flex:none;white-space:nowrap;font-size:14px;color:var(--muted)}
 .run-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%}
 .report-status:empty{display:none}
+.recommendations summary{cursor:pointer;color:var(--ink)}
+.recommendations summary:focus-visible{outline:2px solid var(--teal);outline-offset:4px}
+.recommendations h2{display:inline;font-size:18px;margin-right:.6em}
+.recommendations h3{margin:18px 0 8px}
+.recommendations article{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
+.recommendations h4{font-size:15px;margin:0}
+.recommendations article p,.recommendations details>p{margin-top:6px;line-height:1.6}
 .report-status:not(:empty){flex-basis:100%;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 @media(max-width:430px){.run-actions .run-selector{flex-direction:column;align-items:flex-start;min-width:0;flex:0 1 auto}.run-actions{align-items:flex-end}}
 @media(max-width:650px){.result-heading{flex-direction:column;align-items:flex-start;gap:8px}.result-heading h1{max-width:100%}}
@@ -137,6 +144,9 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
 .pass-value small, .pass-caption .sub, .pass-notes { color: #d4dfe8; }
 .pass-scale { background: #40566b; }
 .pass-scale span { background: var(--signal); }
+#settingsDialog .line { margin-bottom:14px; }
+#closeSettings { display:grid; place-items:center; width:32px; height:32px; padding:0; border:0; background:transparent; color:var(--ink); font-size:24px; line-height:1; }
+#closeSettings:hover { background:var(--line); }
 #settingsForm { display:grid; gap:14px; max-width:420px; }
 #settingsForm label { display:grid; gap:5px; }
 #settingsForm input, #settingsForm select { width:100%; box-sizing:border-box; padding:8px; font:inherit; }
@@ -160,9 +170,10 @@ button, .action, .batch-primary, .batch-secondary { border-radius: 4px; }
   <div id="content" aria-busy="true"></div>
 </main>
 <input id="file" type="file" accept=".jsonl,.ndjson" hidden>
-<dialog id="settingsDialog" aria-labelledby="settingsTitle"><form id="settingsForm">
-  <h2 id="settingsTitle">模型设置</h2>
-  <label>评分与归因使用<select id="modelMode"><option value="dsh">DSH 账户（默认）</option><option value="custom">自定义 API</option></select></label>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <div class="line"><h2 id="settingsTitle">模型设置</h2><button id="closeSettings" type="button" aria-label="关闭模型设置">×</button></div>
+  <form id="settingsForm">
+  <label>评测使用<select id="modelMode" autofocus><option value="dsh">DSH 账户（默认）</option><option value="custom">自定义 API</option></select></label>
   <p id="modelInfo" class="sub"></p>
   <div id="customFields" hidden>
   <label>模型服务基础地址<input id="serviceUrl" type="url" placeholder="https://…/v1" required maxlength="2048"></label>
@@ -207,7 +218,7 @@ $('settingsButton').onclick=async()=>{
   } catch(error){alertText(error.message)}
 };
 $('settingsDialog').onclose=()=>{$('serviceKey').value=''};
-$('cancelSettings').onclick=()=>$('settingsDialog').close();
+$('closeSettings').onclick=$('cancelSettings').onclick=()=>$('settingsDialog').close();
 $('settingsForm').onsubmit=async(event)=>{
   event.preventDefault();
   try {
@@ -373,7 +384,9 @@ function diagnosisCell(tr,row,info){
     errorNote.hidden=!errorNote.textContent;
   }
   target.append(errorNote);
-  if(info.source_changed&&row.diagnosis?.state!=='done'){showError();target.append('需新建评测轮次');return}
+  if((info.source_changed||info.diagnosis_rules_changed)&&row.diagnosis?.state!=='done'){
+    showError();target.append('请在汇总区重新归因');return;
+  }
   const btn=button('',async()=>{
       btn.disabled=true;
       try{
@@ -389,9 +402,12 @@ function diagnosisCell(tr,row,info){
         if(result.state!=='done'){alertText(result.error||(result.state==='running'?'归因正在生成':'请先补齐评分'));return}
         $('detailTitle').textContent='第 '+row.id+' 题 · 失败归因';
         $('reason').textContent='';$('steps').replaceChildren();
+        $('reason').textContent=result.version?'归因规则版本：'+result.version:'历史归因 · 规则版本未记录';
         showSourceRun(result.source_run,info,'查看归因来源轮次');
         for(const issue of orderedStages(result.issues)){
-          const group=add(el('section'),el('h3',issue.stage),el('p',issue.reason),el('p','受影响指标：'+issue.affected_metrics.join('、')));
+          const group=add(el('section'),el('h3',issue.stage));
+          if(issue.issue_type)add(group,el('p','问题类型：'+issue.issue_type));
+          add(group,el('p',issue.reason),el('p','受影响指标：'+issue.affected_metrics.join('、')));
           if(issue.steps.length){
             const links=el('div',null,'links');
             for(const s of issue.steps)links.append(link('第 '+s+' 步 ↗','/batches/'+info.batch+'/traces?q='+row.id+'&step='+s+'&run='+info.id,'batch-secondary'));
@@ -554,6 +570,8 @@ async function refreshAttribution(info){
   if(target.isConnected&&request===attributionRefresh){
     target.replaceWith(attributionPanel(summary.overview.attribution));
     $('score-summary')?.replaceWith(summaryPanel(summary,{...info,state:summary.state}));
+    const previous=$('recommendations');
+    if(previous)previous.replaceWith(recommendationsPanel(summary.recommendations,previous.querySelector('details').open));
   }
 }
 // 已打开的工作台可能仍连接着返回旧口径文案的服务。
@@ -572,6 +590,11 @@ function summaryPanel(summary,info){
   const versions=summary.score_versions;
   const uncertain=versions.length>1||versions.some(v=>!v.version);
   if(info.source_changed)notice.append(el('p','本轮模型来源已变化或缺少历史记录。再次评测前，可在批次列表的「模型设置」确认服务，然后在轨迹页开始新一轮。','sub'));
+  if(info.attribution_parent)notice.append(el('p','本轮沿用原六项评分，仅重新生成失分题归因。','sub'));
+  if((summary.diagnosis_rules_changed||info.source_changed)&&summary.overview.attribution.eligible){
+    notice.append(el('p','可沿用已保存的六项评分，在新轮次用当前模型服务重新归因全部失分题。原轮次可继续查看。','sub'));
+    notice.append(button('按新规则重新归因本轮失分题',e=>retryRun(e.currentTarget,info,'rebuild-diagnoses'),'batch-primary'));
+  }
   if(uncertain){
     notice.append(el('p','本轮评分版本未统一或有缺失。','sub'));
   }
@@ -579,7 +602,7 @@ function summaryPanel(summary,info){
   if(summary.diagnosis_errors||info.state==='failed'&&info.diagnosis_only){
     const prefix=info.state==='diagnosis_failed'?'六项评分已完成。':'';
     notice.append(el('p',prefix+'归因失败 '+summary.diagnosis_errors+' 题。','sub'));
-    if(!info.source_changed&&!['queued','running'].includes(info.state)&&(info.state!=='failed'||info.diagnosis_only)){
+    if(!info.source_changed&&!summary.diagnosis_rules_changed&&!['queued','running'].includes(info.state)&&(info.state!=='failed'||info.diagnosis_only)){
       notice.append(button('仅重试失败归因',e=>retryRun(e.currentTarget,info,'retry-diagnoses'),'batch-primary'));
     }
   }
@@ -704,11 +727,45 @@ function runSelector(runs,current){
   select.onchange=()=>{status.textContent='';switchRun(select,remove,download)};
   return add(el('div',null,'run-actions'),add(el('label','评测时间：','run-selector'),select),download,remove,status);
 }
+function recommendationsPanel(recommendations,open=false){
+  const panel=el('section',null,'panel recommendations');
+  panel.id='recommendations';
+  const details=el('details');
+  details.open=open;
+  const heading=add(el('summary'),el('h2','优化建议'));
+  add(panel,add(details,heading));
+  const {groups,unresolved,unclassified}=recommendations;
+  const count=groups.reduce((total,group)=>total+group.actions.length,0);
+  add(heading,el('span',count+' 项'+(unclassified.length?' · '+unclassified.length+' 条待归类':'')+(unresolved.length?' · '+unresolved.length+' 道题待核':''),'dim'));
+  for(const {stage,actions} of groups){
+    add(details,el('h3',stage));
+    for(const action of actions){
+      const questions=action.questions;
+      const item=add(el('article'),el('h4',action.title),
+        el('p',action.issue_type?'问题类型：'+action.issue_type:'历史归因 · 按理由匹配','dim'),
+        el('p','涉及 '+questions.length+' 道题（题号 '+questions.join('、')+'）','dim'));
+      for(const [label,text] of [['建议改动',action.change],['回归验证',action.check]]){
+        add(item,add(el('p'),el('strong',label+'　'),text));
+      }
+      add(details,item);
+    }
+  }
+  if(unclassified.length){
+    add(details,el('h3','待归类'));
+    for(const item of unclassified)add(details,el('p','第 '+item.question+' 题 · '+item.stage+'：'+item.reason));
+  }
+  if(unresolved.length){
+    add(details,el('h3','待核'),el('p','待核题号：'+unresolved.join('、')+'。先按逐题归因中记录的证据缺口补齐轨迹，再确定改动位置。'));
+  }else if(!count&&!unclassified.length){
+    add(details,el('p','本轮暂无可用于提出优化建议的失败归因。','dim'));
+  }
+  return panel;
+}
 async function resultSections(info,search){
   const [summary,results]=await Promise.all([api('/api/runs/'+info.id+'/summary'),resultPanel(info,search)]);
   const overview=add(el('div',null,'result-overview'),
     passPanel(summary.overview.all_pass),attributionPanel(summary.overview.attribution));
-  return [overview,summaryPanel(summary,info),results];
+  return [overview,summaryPanel(summary,info),results,recommendationsPanel(summary.recommendations)];
 }
 let switchRequest=0;
 async function switchRun(select,remove,download){

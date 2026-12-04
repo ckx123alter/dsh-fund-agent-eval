@@ -8,7 +8,8 @@ import time
 import end_to_end_joint as joint
 import trace_joint as trace
 from eval_store import DATA, METRICS, SOURCE_CHANGED, model_id, run_model, source_id, api_key, db, now, raw_case, score_versions, version
-from failure_diagnosis import diagnose_stored
+from failure_diagnosis import DIAGNOSIS_VERSION, RULES_CHANGED, diagnose_stored
+from diagnosis_history import rules_changed
 from llm_client import judgment_session, max_concurrency, validate_steps, validator_version
 
 # 与内存中已加载的评分模块对应，避免把磁盘上后改的版本写到旧进程的结果里。
@@ -245,6 +246,8 @@ def work(stop):
             try:
                 with db() as con:
                     previous_versions = score_versions(con, run["id"])
+                    if rules_changed(con, run["id"], DIAGNOSIS_VERSION):
+                        raise ValueError(RULES_CHANGED)
                 if run["model"] != run_model() or run["source_id"] != source_id():
                     raise ValueError(SOURCE_CHANGED)
                 if not run["diagnosis_only"] and (run["version"] != SCORER_VERSION or version() != SCORER_VERSION
